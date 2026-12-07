@@ -1191,7 +1191,7 @@ app.get('/api/teams', async (req, res) => {
       query += ' WHERE ' + conditions.join(' AND ');
     }
 
-    query += ' ORDER BY rank';
+    query += ' ORDER BY rank NULLS LAST';
 
     const result = await pool.query(query, params);
 
@@ -1357,7 +1357,7 @@ app.get('/api/search', async (req, res) => {
       params.push(matchType);
     }
 
-    query += ' ORDER BY rank';
+    query += ' ORDER BY rank NULLS LAST';
 
     const result = await pool.query(query, params);
 
@@ -1694,9 +1694,11 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     }
 
     // Step 2: Query local database for world rankings of these teams
+    // score IS NULL = team has no skills score this season (stats cleared by the refresh)
     let query = `
       SELECT * FROM skills_standings 
       WHERE teamNumber = ANY($1)
+        AND score IS NOT NULL
     `;
     let params = [teamNumbers];
 

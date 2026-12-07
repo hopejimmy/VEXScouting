@@ -6,16 +6,17 @@ export interface Team {
   city: string;
   country: string;
   countryRegion: string;
-  rank: number;
-  score: number;
-  autonomousSkills: number;
-  driverSkills: number;
-  highestAutonomousSkills: number;
-  highestDriverSkills: number;
-  highestAutonomousTimestamp: string;
-  highestDriverTimestamp: string;
-  highestAutonomousStopTime: number;
-  highestDriverStopTime: number;
+  // Skills fields are null when the team has no skills score this season.
+  rank: number | null;
+  score: number | null;
+  autonomousSkills: number | null;
+  driverSkills: number | null;
+  highestAutonomousSkills: number | null;
+  highestDriverSkills: number | null;
+  highestAutonomousTimestamp: string | null;
+  highestDriverTimestamp: string | null;
+  highestAutonomousStopTime: number | null;
+  highestDriverStopTime: number | null;
   matchType: string;
   lastUpdated?: string;
   // Computed properties for backward compatibility

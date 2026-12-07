@@ -64,6 +64,14 @@ export function SkillsSection({ teamNumber, team, isLoading, error }: SkillsSect
         <Award className="w-6 h-6" />
         <span>Skills Performance</span>
       </h2>
+      {team.score == null ? (
+        <Card className="p-8 text-center bg-gray-50 border-gray-200">
+          <p className="text-gray-700 font-medium">No skills score this season yet</p>
+          <p className="text-sm text-gray-500 mt-1">
+            Team {teamNumber} is not on the current season&apos;s skills standings.
+          </p>
+        </Card>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-blue-200">
           <CardHeader className="text-center">
@@ -101,6 +109,7 @@ export function SkillsSection({ teamNumber, team, isLoading, error }: SkillsSect
           </CardContent>
         </Card>
       </div>
+      )}
     </motion.div>
   );
 } 
