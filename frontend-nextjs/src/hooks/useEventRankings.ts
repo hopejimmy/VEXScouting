@@ -7,15 +7,17 @@ export function useEventRankings(
   eventId: string,
   matchType: string = 'VRC',
   grade?: string,
-  divisionId?: string
+  divisionId?: string,
+  season?: string  // event's season; when omitted the API looks it up
 ) {
   return useQuery<EventRankingsResponse>({
-    queryKey: ['event-rankings', eventId, matchType, grade, divisionId],
+    queryKey: ['event-rankings', eventId, matchType, grade, divisionId, season],
     queryFn: async () => {
       const params = new URLSearchParams();
       if (matchType) params.append('matchType', matchType);
       if (grade && grade !== 'All') params.append('grade', grade);
       if (divisionId) params.append('divisionId', divisionId);
+      if (season) params.append('season', season);
 
       const response = await fetch(
         `${API_BASE_URL}/api/events/${eventId}/rankings?${params.toString()}`

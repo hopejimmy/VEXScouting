@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import { Heart, Trash2, GitCompare, Building, MapPin, Filter } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -14,38 +14,43 @@ import { Footer } from '@/components/navigation/Footer';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { useQuery } from '@tanstack/react-query';
-import type { Team, Program } from '@/types/skills';
+import type { Team } from '@/types/skills';
+import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
+import { useProgramSeason } from '@/hooks/useProgramSeason';
+import { defaultProgramFor, identityOnly, programLabel, SKILLS_PROGRAMS } from '@/lib/seasons';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
 export default function FavoritesPage() {
+  // useSearchParams (program/season in the URL) needs a Suspense boundary
+  return (
+    <Suspense fallback={null}>
+      <FavoritesContent />
+    </Suspense>
+  );
+}
+
+function FavoritesContent() {
   const router = useRouter();
   const { favorites, removeFromFavorites, clearFavorites } = useFavorites();
   const { addToCompare, removeFromCompare, isInCompare, canAddToCompare } = useCompare();
   const [mounted, setMounted] = useState(false);
-  const [selectedMatchType, setSelectedMatchType] = useState<string>('');
 
-  // Fetch available programs for filtering
-  const { data: programs = [] } = useQuery<Program[]>({
-    queryKey: ['programs'],
-    queryFn: async () => {
-      const response = await fetch(`${API_BASE_URL}/api/programs`);
-      if (!response.ok) {
-        throw new Error('Failed to fetch programs');
-      }
-      return response.json();
-    },
-    staleTime: 5 * 60 * 1000, // 5 minutes
-  });
+  // Program (default VEX IQ, or VRC when all favorites are VRC) and season (default current)
+  const { matchType, seasonId, seasons, ready, seasonLabel, setProgram, setSeason } =
+    useProgramSeason(defaultProgramFor(favorites));
+  const programFavorites = favorites.filter(f => f.matchType === matchType);
 
-  // Fetch fresh data for favorites
+  // Stats of the selected season, fetched fresh for the selected program's favorites
   const { data: freshFavorites } = useQuery<Team[]>({
-    queryKey: ['favorites-fresh', favorites.map(f => `${f.teamNumber}::${f.matchType}`).sort().join(',')],
+    queryKey: ['favorites-fresh', matchType, seasonId, programFavorites.map(f => f.teamNumber).sort().join(',')],
     queryFn: async () => {
-      if (favorites.length === 0) return [];
-
-      const teamNumbers = favorites.map(f => f.teamNumber).join(',');
-      const response = await fetch(`${API_BASE_URL}/api/teams?teams=${encodeURIComponent(teamNumbers)}`);
+      const params = new URLSearchParams({
+        teams: programFavorites.map(f => f.teamNumber).join(','),
+        matchType,
+      });
+      if (seasonId != null) params.set('season', String(seasonId));
+      const response = await fetch(`${API_BASE_URL}/api/teams?${params.toString()}`);
 
       if (!response.ok) {
         throw new Error('Failed to fetch fresh favorite data');
@@ -53,22 +58,19 @@ export default function FavoritesPage() {
 
       return response.json();
     },
-    enabled: favorites.length > 0,
+    enabled: programFavorites.length > 0 && ready,
     staleTime: 60 * 1000, // 1 minute
   });
 
-  // Match each saved favorite (teamNumber, matchType) to its corresponding fresh row.
-  // /api/teams?teams=... returns one row per (teamNumber, matchType) registration in
-  // skills_standings, so a team like 252A registered in both VRC and VEXIQ comes back
-  // twice. We pick the row that matches the favorite's matchType; if the API didn't
-  // return that variant (e.g. team dropped from standings), we fall back to the
-  // localStorage snapshot so the entry doesn't silently disappear.
-  const displayFavorites = favorites.map(fav => {
-    const fresh = freshFavorites?.find(
-      t => t.teamNumber === fav.teamNumber && t.matchType === fav.matchType
-    );
-    return fresh ?? fav;
+  // Fresh row of each favorite for the selected season. A team without a row
+  // (no data that season, or unknown) keeps its saved name and organization but
+  // shows no stats: the saved snapshot's stats are from whenever it was saved.
+  const filteredFavorites = programFavorites.map(fav => {
+    const fresh = freshFavorites?.find(t => t.teamNumber === fav.teamNumber);
+    return fresh ?? identityOnly(fav);
   });
+  const otherProgram = SKILLS_PROGRAMS.find(p => p.value !== matchType)!;
+  const otherProgramCount = favorites.filter(f => f.matchType === otherProgram.value).length;
 
   useEffect(() => {
     setMounted(true);
@@ -106,10 +108,6 @@ export default function FavoritesPage() {
     removeFromFavorites(teamNumber, matchType);
   };
 
-  // Filter favorites by match type
-  const filteredFavorites = selectedMatchType
-    ? displayFavorites.filter(team => team.matchType === selectedMatchType)
-    : displayFavorites;
 
   // Get match type badge color
   const getMatchTypeBadgeColor = (matchType: string) => {
@@ -142,33 +140,22 @@ export default function FavoritesPage() {
               <p className="text-gray-600">
                 {favorites.length === 0
                   ? "You haven't added any teams to your favorites yet."
-                  : `You have ${displayFavorites.length} favorite team${displayFavorites.length === 1 ? '' : 's'}${filteredFavorites.length !== displayFavorites.length ? ` (${filteredFavorites.length} shown)` : ''}.`
+                  : `You have ${favorites.length} favorite team${favorites.length === 1 ? '' : 's'}` +
+                    ` (${filteredFavorites.length} in ${programLabel(matchType)})` +
+                    (seasonLabel ? ` · skills from ${seasonLabel}` : '') + '.'
                 }
               </p>
             </div>
 
-            {/* Match Type Filter */}
+            {/* Program + season */}
             {favorites.length > 0 && (
-              <div className="flex items-center gap-4">
-                <div className="flex items-center space-x-2">
-                  <Filter className="w-4 h-4 text-gray-500" />
-                  <label className="text-sm font-medium text-gray-700">
-                    Competition Type:
-                  </label>
-                </div>
-                <select
-                  value={selectedMatchType}
-                  onChange={(e) => setSelectedMatchType(e.target.value)}
-                  className="px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
-                >
-                  <option value="">All Types</option>
-                  {programs.map((program) => (
-                    <option key={program.id} value={program.code}>
-                      {program.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ProgramSeasonPicker
+                matchType={matchType}
+                seasonId={seasonId}
+                seasons={seasons}
+                onProgramChange={setProgram}
+                onSeasonChange={setSeason}
+              />
             )}
           </div>
         </motion.div>
@@ -201,13 +188,17 @@ export default function FavoritesPage() {
             className="text-center py-16"
           >
             <Filter className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-            <h3 className="text-xl font-semibold text-gray-900 mb-2">No teams match this filter</h3>
+            <h3 className="text-xl font-semibold text-gray-900 mb-2">No {programLabel(matchType)} favorites</h3>
             <p className="text-gray-600 mb-6">
-              Try selecting a different competition type or clear the filter to see all favorites.
+              {otherProgramCount > 0
+                ? `You have ${otherProgramCount} ${otherProgram.label} favorite${otherProgramCount === 1 ? '' : 's'}.`
+                : 'Your favorites are in another program.'}
             </p>
-            <Button onClick={() => setSelectedMatchType('')}>
-              Clear Filter
-            </Button>
+            {otherProgramCount > 0 && (
+              <Button onClick={() => setProgram(otherProgram.value)}>
+                Show {otherProgram.label}
+              </Button>
+            )}
           </motion.div>
         )}
 
@@ -232,7 +223,7 @@ export default function FavoritesPage() {
                   onCompare={handleCompareClick}
                   isInCompare={isInCompare(team.teamNumber)}
                   canAddToCompare={canAddToCompare}
-                  onClick={() => router.push(`/team/${team.teamNumber}?matchType=${encodeURIComponent(team.matchType)}`)}
+                  onClick={() => router.push(`/team/${team.teamNumber}?matchType=${encodeURIComponent(team.matchType)}${seasonId != null ? `&season=${seasonId}` : ''}&returnUrl=${encodeURIComponent(window.location.pathname + window.location.search)}`)}
                   getMatchTypeBadgeColor={getMatchTypeBadgeColor}
                 />
               </motion.div>

@@ -9,6 +9,10 @@ interface SkillsSectionProps {
   team: Team | undefined;
   isLoading: boolean;
   error: Error | null;
+  // Season the stats are from, e.g. "2025-26 Mix & Match"
+  seasonLabel?: string;
+  // A different season's data is loading (the previous one is still shown)
+  isUpdating?: boolean;
 }
 
 function SkillsSkeleton() {
@@ -41,7 +45,7 @@ function SkillsError() {
   );
 }
 
-export function SkillsSection({ teamNumber, team, isLoading, error }: SkillsSectionProps) {
+export function SkillsSection({ teamNumber, team, isLoading, error, seasonLabel, isUpdating = false }: SkillsSectionProps) {
   if (isLoading) {
     return <SkillsSkeleton />;
   }
@@ -63,12 +67,17 @@ export function SkillsSection({ teamNumber, team, isLoading, error }: SkillsSect
       <h2 className="text-2xl font-bold text-gray-900 mb-6 flex items-center space-x-2">
         <Award className="w-6 h-6" />
         <span>Skills Performance</span>
+        {seasonLabel && <span className="text-lg font-medium text-gray-500">· {seasonLabel}</span>}
       </h2>
+      <div className={`transition-opacity ${isUpdating ? 'opacity-50' : ''}`}>
       {team.score == null ? (
         <Card className="p-8 text-center bg-gray-50 border-gray-200">
-          <p className="text-gray-700 font-medium">No skills score this season yet</p>
+          <p className="text-gray-700 font-medium">
+            No skills data{seasonLabel ? ` for ${seasonLabel}` : ' this season yet'}
+          </p>
           <p className="text-sm text-gray-500 mt-1">
-            Team {teamNumber} is not on the current season&apos;s skills standings.
+            Team {teamNumber} is not on {seasonLabel ? `the ${seasonLabel}` : "this season's"} world skills standings
+            {seasonLabel ? ', or that season has not been loaded yet' : ''}.
           </p>
         </Card>
       ) : (
@@ -110,6 +119,7 @@ export function SkillsSection({ teamNumber, team, isLoading, error }: SkillsSect
         </Card>
       </div>
       )}
+      </div>
     </motion.div>
   );
 } 

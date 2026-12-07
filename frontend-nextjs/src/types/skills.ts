@@ -18,6 +18,8 @@ export interface Team {
   highestAutonomousStopTime: number | null;
   highestDriverStopTime: number | null;
   matchType: string;
+  // Season the skills fields are from (identity fields are from the team's latest season)
+  seasonId?: number;
   lastUpdated?: string;
   // Computed properties for backward compatibility
   region?: string;
@@ -82,6 +84,8 @@ export interface EventRankingsResponse {
   eventId: number;
   eventName: string;
   matchType: string;
+  // Season the world skills rankings are from (the event's season)
+  seasonId?: number | null;
   grade: string;
   divisionId?: number | null;
   divisionName?: string | null;

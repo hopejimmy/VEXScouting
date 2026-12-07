@@ -2,18 +2,21 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Trophy, Search, Filter, Heart, GitCompare } from 'lucide-react';
+import { Trophy, Search, Heart, GitCompare } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { Header } from '@/components/navigation/Header';
 import { Footer } from '@/components/navigation/Footer';
-import type { Team, Program } from '@/types/skills';
+import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
+import { useProgramSeason } from '@/hooks/useProgramSeason';
+import { programLabel } from '@/lib/seasons';
+import type { Team } from '@/types/skills';
 
 // Force dynamic rendering for pages that use searchParams
 export const dynamic = 'force-dynamic';
@@ -25,7 +28,7 @@ interface TeamsResponse {
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
-async function searchTeams(query: string, matchType?: string): Promise<TeamsResponse> {
+async function searchTeams(query: string, matchType: string, seasonId?: number): Promise<TeamsResponse> {
   if (!query.trim()) {
     // Return empty results when no search query
     return { teams: [], total: 0 };
@@ -33,7 +36,8 @@ async function searchTeams(query: string, matchType?: string): Promise<TeamsResp
 
   const params = new URLSearchParams();
   params.append('q', query);
-  if (matchType) params.append('matchType', matchType);
+  params.append('matchType', matchType);
+  if (seasonId != null) params.append('season', String(seasonId));
 
   const response = await fetch(`${API_BASE_URL}/api/search?${params.toString()}`);
   if (!response.ok) {
@@ -48,30 +52,27 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const [inputQuery, setInputQuery] = useState(''); // For immediate input display
   const [query, setQuery] = useState(''); // For debounced search query
-  const [selectedMatchType, setSelectedMatchType] = useState<string>('');
   const [isClient, setIsClient] = useState(false);
 
-  // Fetch available programs
-  const { data: programs = [] } = useQuery<Program[]>({
-    queryKey: ['programs'],
-    queryFn: async () => {
-      const response = await fetch(`${API_BASE_URL}/api/programs`);
-      if (!response.ok) {
-        throw new Error('Failed to fetch programs');
-      }
-      return response.json();
-    },
-    staleTime: 5 * 60 * 1000, // 5 minutes
-  });
+  // Program (required, default VEX IQ) and season (default current), kept in the URL
+  const { matchType, seasonId, seasons, ready, seasonLabel, setProgram, setSeason } = useProgramSeason();
+  const urlSeason = searchParams.get('season');
+
+  // URL for a search, keeping the selected program and season
+  const searchUrl = (q: string) => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.append('q', q.trim());
+    params.append('matchType', matchType);
+    if (urlSeason) params.append('season', urlSeason);
+    return `/?${params.toString()}`;
+  };
 
   // Sync with URL parameters after client-side hydration
   useEffect(() => {
     setIsClient(true);
     const urlQuery = searchParams.get('q') || '';
-    const urlMatchType = searchParams.get('matchType') || '';
     setInputQuery(urlQuery); // Set both input and query to URL values
     setQuery(urlQuery);
-    setSelectedMatchType(urlMatchType);
   }, [searchParams]);
 
   // Debounce search input - wait 1 second after user stops typing
@@ -80,23 +81,20 @@ function HomeContent() {
       setQuery(inputQuery);
       
       // Update URL when query changes (but not on initial load)
-      if (isClient && inputQuery !== searchParams.get('q')) {
-        const params = new URLSearchParams();
-        if (inputQuery.trim()) params.append('q', inputQuery.trim());
-        if (selectedMatchType) params.append('matchType', selectedMatchType);
-        
-        const newUrl = params.toString() ? `/?${params.toString()}` : '/';
-        router.replace(newUrl); // Use replace instead of push to avoid history pollution
+      if (isClient && inputQuery !== (searchParams.get('q') || '')) {
+        router.replace(searchUrl(inputQuery)); // Use replace instead of push to avoid history pollution
       }
     }, 1000);
 
     return () => clearTimeout(debounceTimer);
-  }, [inputQuery, selectedMatchType, isClient, router, searchParams]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputQuery, matchType, urlSeason, isClient, router, searchParams]);
 
   const { data, isLoading, error } = useQuery<TeamsResponse>({
-    queryKey: ['teams', query, selectedMatchType],
-    queryFn: () => searchTeams(query, selectedMatchType || undefined),
-    enabled: isClient && query.trim().length > 0, // Only fetch when there's a search query
+    queryKey: ['teams', query, matchType, seasonId],
+    queryFn: () => searchTeams(query, matchType, seasonId),
+    // Only fetch when there's a search query and the season is known
+    enabled: isClient && query.trim().length > 0 && ready,
     staleTime: 10 * 60 * 1000, // 10 minutes - longer stale time for better persistence
     gcTime: 30 * 60 * 1000, // 30 minutes - keep in cache longer
   });
@@ -107,16 +105,7 @@ function HomeContent() {
     setQuery(inputQuery);
     
     // Update URL with search params
-    const params = new URLSearchParams();
-    if (inputQuery.trim()) params.append('q', inputQuery.trim());
-    if (selectedMatchType) params.append('matchType', selectedMatchType);
-    
-    const newUrl = params.toString() ? `/?${params.toString()}` : '/';
-    router.push(newUrl);
-  };
-
-  const handleMatchTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setSelectedMatchType(e.target.value);
+    router.push(searchUrl(inputQuery));
   };
 
   const hasResults = data && data.teams && data.teams.length > 0;
@@ -160,27 +149,14 @@ function HomeContent() {
           
           <form onSubmit={handleSearch} className="max-w-2xl mx-auto">
             <div className="flex flex-col gap-4">
-              {/* Match Type Filter */}
-              <div className="flex items-center gap-4">
-                <div className="flex items-center space-x-2">
-                  <Filter className="w-4 h-4 text-gray-500" />
-                  <label className="text-sm font-medium text-gray-700">
-                    Competition Type:
-                  </label>
-                </div>
-                <select
-                  value={selectedMatchType}
-                  onChange={handleMatchTypeChange}
-                  className="px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
-                >
-                  <option value="">All Types</option>
-                  {programs.map((program) => (
-                    <option key={program.id} value={program.code}>
-                      {program.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Program + season: results show that season's skills */}
+              <ProgramSeasonPicker
+                matchType={matchType}
+                seasonId={seasonId}
+                seasons={seasons}
+                onProgramChange={setProgram}
+                onSeasonChange={setSeason}
+              />
 
               {/* Search Input */}
               <div className="flex gap-2">
@@ -357,12 +333,9 @@ function HomeContent() {
               <div className="mb-6 text-center">
                 <p className="text-gray-600">
                   Found {data.total} team{data.total !== 1 ? 's' : ''}
-                  {selectedMatchType && (
-                    <span className="ml-1">
-                      in {programs.find(p => p.code === selectedMatchType)?.name || selectedMatchType}
-                    </span>
-                  )}
-                  {query && <span className="ml-1">matching "{query}"</span>}
+                  <span className="ml-1">in {programLabel(matchType)}</span>
+                  {query && <span className="ml-1">matching &quot;{query}&quot;</span>}
+                  {seasonLabel && <span className="ml-1">· skills from {seasonLabel}</span>}
                 </p>
               </div>
             )}
@@ -392,7 +365,9 @@ function HomeContent() {
                       team={team} 
                       onClick={() => {
                         const currentUrl = window.location.pathname + window.location.search;
-                        router.push(`/team/${team.teamNumber}?matchType=${encodeURIComponent(team.matchType)}&returnUrl=${encodeURIComponent(currentUrl)}`);
+                        const params = new URLSearchParams({ matchType: team.matchType, returnUrl: currentUrl });
+                        if (seasonId != null) params.set('season', String(seasonId));
+                        router.push(`/team/${team.teamNumber}?${params.toString()}`);
                       }} 
                     />
                   </motion.div>

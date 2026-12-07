@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import { GitCompare, Trash2, Heart, Trophy, Building, MapPin, Filter } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -14,29 +14,56 @@ import { Footer } from '@/components/navigation/Footer';
 import { useCompare } from '@/contexts/CompareContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useQuery } from '@tanstack/react-query';
-import type { Team, Program } from '@/types/skills';
+import type { Team } from '@/types/skills';
+import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
+import { useProgramSeason } from '@/hooks/useProgramSeason';
+import { defaultProgramFor, identityOnly, programLabel, SKILLS_PROGRAMS } from '@/lib/seasons';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
 export default function ComparePage() {
+  // useSearchParams (program/season in the URL) needs a Suspense boundary
+  return (
+    <Suspense fallback={null}>
+      <CompareContent />
+    </Suspense>
+  );
+}
+
+function CompareContent() {
   const router = useRouter();
   const { compareList, removeFromCompare, clearCompare } = useCompare();
   const { addToFavorites, removeFromFavorites, isFavorite } = useFavorites();
   const [mounted, setMounted] = useState(false);
-  const [selectedMatchType, setSelectedMatchType] = useState<string>('');
 
-  // Fetch available programs for filtering
-  const { data: programs = [] } = useQuery<Program[]>({
-    queryKey: ['programs'],
+  // Program (default VEX IQ, or VRC when all compared teams are VRC) and season (default current)
+  const { matchType, seasonId, seasons, ready, seasonLabel, setProgram, setSeason } =
+    useProgramSeason(defaultProgramFor(compareList));
+  const programTeams = compareList.filter(team => team.matchType === matchType);
+
+  // Stats of the selected season, fetched fresh (the saved list holds snapshots
+  // taken when each team was added)
+  const { data: freshTeams } = useQuery<Team[]>({
+    queryKey: ['compare-fresh', matchType, seasonId, programTeams.map(t => t.teamNumber).sort().join(',')],
     queryFn: async () => {
-      const response = await fetch(`${API_BASE_URL}/api/programs`);
-      if (!response.ok) {
-        throw new Error('Failed to fetch programs');
-      }
+      const params = new URLSearchParams({
+        teams: programTeams.map(t => t.teamNumber).join(','),
+        matchType,
+      });
+      if (seasonId != null) params.set('season', String(seasonId));
+      const response = await fetch(`${API_BASE_URL}/api/teams?${params.toString()}`);
+      if (!response.ok) throw new Error('Failed to fetch team stats');
       return response.json();
     },
-    staleTime: 5 * 60 * 1000, // 5 minutes
+    enabled: programTeams.length > 0 && ready,
+    staleTime: 60 * 1000,
   });
+
+  // Keep the list order; a team without data that season shows no stats
+  const filteredCompareList = programTeams.map(saved =>
+    freshTeams?.find(t => t.teamNumber === saved.teamNumber) ?? identityOnly(saved));
+  const otherProgram = SKILLS_PROGRAMS.find(p => p.value !== matchType)!;
+  const otherProgramCount = compareList.filter(t => t.matchType === otherProgram.value).length;
 
   useEffect(() => {
     setMounted(true);
@@ -68,10 +95,6 @@ export default function ComparePage() {
     }
   };
 
-  // Filter compare list by match type
-  const filteredCompareList = selectedMatchType 
-    ? compareList.filter(team => team.matchType === selectedMatchType)
-    : compareList;
 
   // Get match type badge color
   const getMatchTypeBadgeColor = (matchType: string) => {
@@ -104,33 +127,22 @@ export default function ComparePage() {
               <p className="text-gray-600">
                 {compareList.length === 0 
                   ? "Add teams to your comparison list to analyze their performance side-by-side." 
-                  : `Comparing ${compareList.length} team${compareList.length === 1 ? '' : 's'}${filteredCompareList.length !== compareList.length ? ` (${filteredCompareList.length} shown)` : ''}.`
+                  : `Comparing ${filteredCompareList.length} ${programLabel(matchType)} team${filteredCompareList.length === 1 ? '' : 's'}` +
+                    (seasonLabel ? ` · skills from ${seasonLabel}` : '') +
+                    (otherProgramCount > 0 ? ` (${otherProgramCount} more in ${otherProgram.label})` : '') + '.'
                 }
               </p>
             </div>
-            
-            {/* Match Type Filter */}
+
+            {/* Program + season */}
             {compareList.length > 0 && (
-              <div className="flex items-center gap-4">
-                <div className="flex items-center space-x-2">
-                  <Filter className="w-4 h-4 text-gray-500" />
-                  <label className="text-sm font-medium text-gray-700">
-                    Competition Type:
-                  </label>
-                </div>
-                <select
-                  value={selectedMatchType}
-                  onChange={(e) => setSelectedMatchType(e.target.value)}
-                  className="px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
-                >
-                  <option value="">All Types</option>
-                  {programs.map((program) => (
-                    <option key={program.id} value={program.code}>
-                      {program.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ProgramSeasonPicker
+                matchType={matchType}
+                seasonId={seasonId}
+                seasons={seasons}
+                onProgramChange={setProgram}
+                onSeasonChange={setSeason}
+              />
             )}
           </div>
         </motion.div>
@@ -163,13 +175,17 @@ export default function ComparePage() {
             className="text-center py-16"
           >
             <Filter className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-            <h3 className="text-xl font-semibold text-gray-900 mb-2">No teams match this filter</h3>
+            <h3 className="text-xl font-semibold text-gray-900 mb-2">No {programLabel(matchType)} teams to compare</h3>
             <p className="text-gray-600 mb-6">
-              Try selecting a different competition type or clear the filter to see all teams.
+              {otherProgramCount > 0
+                ? `Your comparison list has ${otherProgramCount} ${otherProgram.label} team${otherProgramCount === 1 ? '' : 's'}.`
+                : 'Your comparison list has teams from another program.'}
             </p>
-            <Button onClick={() => setSelectedMatchType('')}>
-              Clear Filter
-            </Button>
+            {otherProgramCount > 0 && (
+              <Button onClick={() => setProgram(otherProgram.value)}>
+                Show {otherProgram.label}
+              </Button>
+            )}
           </motion.div>
         )}
 
@@ -195,7 +211,7 @@ export default function ComparePage() {
                     onRemove={() => removeFromCompare(team.teamNumber)}
                     onFavorite={() => handleFavoriteClick(team)}
                     isFavorite={isFavorite(team.teamNumber, team.matchType)}
-                    onClick={() => router.push(`/team/${team.teamNumber}?matchType=${encodeURIComponent(team.matchType)}`)}
+                    onClick={() => router.push(`/team/${team.teamNumber}?matchType=${encodeURIComponent(team.matchType)}${seasonId != null ? `&season=${seasonId}` : ''}&returnUrl=${encodeURIComponent(window.location.pathname + window.location.search)}`)}
                     getMatchTypeBadgeColor={getMatchTypeBadgeColor}
                   />
                 </motion.div>

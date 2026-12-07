@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { Users, Shield, ArrowLeft, Database, Settings } from 'lucide-react';
+import { Users, Shield, ArrowLeft, Database, Settings, Trophy } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 
@@ -37,6 +37,13 @@ function AdminDashboardContent() {
       icon: Database,
       path: '/admin/database',
       color: 'from-orange-500 to-orange-600',
+    },
+    {
+      title: 'Skills Data',
+      description: 'Load or re-sync world skills standings by season, run the daily refresh',
+      icon: Trophy,
+      path: '/admin/skills',
+      color: 'from-amber-500 to-amber-600',
     },
     {
       title: 'Team Analysis',

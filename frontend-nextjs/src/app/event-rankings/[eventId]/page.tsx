@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useEventRankings } from '@/hooks/useEventRankings';
+import { useSkillsSeasons, skillsSeasonLabel } from '@/hooks/useSkillsSeasons';
 import { RankingsTable } from '@/components/event-rankings/RankingsTable';
 import { Header } from '@/components/navigation/Header';
 
@@ -24,10 +25,14 @@ export default function EventRankingsPage() {
   const eventNameFromUrl = searchParams.get('eventName') || null;
   const divisionId = searchParams.get('divisionId') || undefined;
   const divisionName = searchParams.get('divisionName') || null;
+  // Event's season: world skills rankings come from it (looked up by the API when absent)
+  const season = searchParams.get('season') || undefined;
   
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
 
-  const { data, isLoading, error } = useEventRankings(eventId, matchType, selectedGrade, divisionId);
+  const { data, isLoading, error } = useEventRankings(eventId, matchType, selectedGrade, divisionId, season);
+  const { data: skillsSeasons } = useSkillsSeasons(matchType);
+  const skillsSeasonName = skillsSeasonLabel(skillsSeasons, data?.seasonId);
   
   // Use event name from URL if available, otherwise use data from API
   const displayEventName = eventNameFromUrl || data?.eventName || 'Event Rankings';
@@ -126,6 +131,11 @@ export default function EventRankingsPage() {
                     <Badge className="bg-blue-100 text-blue-700 border-blue-200">
                       {data.matchType}
                     </Badge>
+                    {skillsSeasonName && (
+                      <Badge variant="outline" title="World skills rankings are from the event's season">
+                        Skills: {skillsSeasonName}
+                      </Badge>
+                    )}
                     <span className="text-sm">Event ID: {data.eventId}</span>
                   </div>
                 </div>

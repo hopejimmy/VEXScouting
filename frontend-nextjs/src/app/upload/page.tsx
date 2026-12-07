@@ -7,12 +7,16 @@ import { useQuery } from '@tanstack/react-query';
 import type { Program } from '@/types/skills';
 import { useAuth } from '@/contexts/AuthContext';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
+import { useSeasons } from '@/hooks/useSeasons';
+import { formatSeasonName } from '@/lib/seasons';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
 function UploadPageContent() {
     const [file, setFile] = useState<File | null>(null);
     const [selectedMatchType, setSelectedMatchType] = useState<string>('VRC');
+    // '' = the program's current season (decided by the server)
+    const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
     const [status, setStatus] = useState<string>('');
     const [error, setError] = useState<string>('');
     const [isClient, setIsClient] = useState(false);
@@ -32,6 +36,9 @@ function UploadPageContent() {
         staleTime: 5 * 60 * 1000, // 5 minutes
     });
 
+    // Seasons of the selected program: uploaded rows are stored under one season
+    const { data: seasons = [] } = useSeasons(selectedMatchType);
+
     // Use useEffect to mark when component is mounted on client
     useEffect(() => {
         setIsClient(true);
@@ -47,6 +54,7 @@ function UploadPageContent() {
 
     const handleMatchTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         setSelectedMatchType(e.target.value);
+        setSelectedSeasonId('');
         setStatus('');
         setError('');
     };
@@ -74,6 +82,7 @@ function UploadPageContent() {
         const formData = new FormData();
         formData.append('file', file);
         formData.append('matchType', selectedMatchType);
+        if (selectedSeasonId) formData.append('seasonId', selectedSeasonId);
 
         try {
             const response = await fetch(`${API_BASE_URL}/api/upload`, {
@@ -155,6 +164,27 @@ function UploadPageContent() {
                                 </select>
                                 <p className="mt-1 text-sm text-gray-500">
                                     Select the VEX competition type that this data belongs to
+                                </p>
+                            </div>
+
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
+                                    Season
+                                </label>
+                                <select
+                                    value={selectedSeasonId}
+                                    onChange={(e) => setSelectedSeasonId(e.target.value)}
+                                    className="block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                                >
+                                    <option value="">Current season</option>
+                                    {seasons.map((season) => (
+                                        <option key={season.id} value={String(season.id)}>
+                                            {formatSeasonName(season.name, season.id)}
+                                        </option>
+                                    ))}
+                                </select>
+                                <p className="mt-1 text-sm text-gray-500">
+                                    The season these skills standings are from
                                 </p>
                             </div>
 

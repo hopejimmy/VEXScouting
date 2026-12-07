@@ -21,6 +21,8 @@ import { EventsSection } from '@/components/team/EventsSection';
 import { Separator } from '@/components/ui/separator';
 import { useSeasons } from '@/hooks/useSeasons';
 import { Footer } from '@/components/navigation/Footer';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { formatSeasonName } from '@/lib/seasons';
 
 export default function TeamDetailPage() {
   const params = useParams();
@@ -28,17 +30,23 @@ export default function TeamDetailPage() {
   const searchParams = useSearchParams();
   const teamNumber = params.teamNumber as string;
   const matchTypeParam = searchParams.get('matchType') || undefined;
+  // ?season=<id> (from search results, favorites, compare) fixes the season.
+  const seasonParam = searchParams.get('season');
   const [mounted, setMounted] = useState(false);
-  const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(null);
+  const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(seasonParam);
   // Auto-selection keeps refining the default season until it lands on one that
-  // has events for this team. A manual pick from the dropdown turns it off.
-  const [autoSelectSeason, setAutoSelectSeason] = useState(true);
+  // has events for this team. A season in the URL or a manual pick from the
+  // dropdown turns it off.
+  const [autoSelectSeason, setAutoSelectSeason] = useState(!seasonParam);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  const { data: team, isLoading: isTeamLoading, error: teamError } = useTeam(teamNumber, matchTypeParam);
+  // The selected season drives everything on the page: rank, skills and events.
+  // Until a season is chosen the API returns the current season.
+  const { data: team, isLoading: isTeamLoading, isFetching: isTeamFetching, error: teamError } =
+    useTeam(teamNumber, matchTypeParam, selectedSeasonId ?? undefined);
   
   // Fetch seasons for the team's specific program (VRC, VEXIQ, or VEXU)
   // This ensures we get the correct seasons for the team's program
@@ -83,25 +91,24 @@ export default function TeamDetailPage() {
   }, [autoSelectSeason, seasons, selectedSeasonId, events, isEventsLoading]);
 
   const handleBackClick = () => {
+    // returnUrl keeps the search, program and season of the page we came from
     const returnUrl = searchParams.get('returnUrl');
-    if (returnUrl && returnUrl.startsWith('/')) {
-      // Create a new URLSearchParams to preserve the search query
-      const returnSearchParams = new URLSearchParams(returnUrl.split('?')[1] || '');
-      const query = returnSearchParams.get('q');
-      if (query) {
-        router.push(`/?q=${encodeURIComponent(query)}`);
-      } else {
-        router.push('/');
-      }
-    } else {
-      router.push('/');
-    }
+    router.push(returnUrl && returnUrl.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : '/');
   };
 
   const handleSeasonChange = (seasonId: string) => {
+    if (!seasonId) return; // Radix Select can report '' while its options load
     setAutoSelectSeason(false);
     setSelectedSeasonId(seasonId);
+    // Keep the choice in the URL so reload and back navigation keep it
+    const params = new URLSearchParams(searchParams.toString());
+    params.set('season', seasonId);
+    if (team?.matchType) params.set('matchType', team.matchType);
+    router.replace(`/team/${encodeURIComponent(teamNumber)}?${params.toString()}`);
   };
+
+  const selectedSeason = seasons?.find(s => s.id.toString() === selectedSeasonId);
+  const seasonLabel = selectedSeasonId ? formatSeasonName(selectedSeason?.name, selectedSeasonId) : '';
 
   if (!mounted) {
     return (
@@ -227,7 +234,11 @@ export default function TeamDetailPage() {
               </div>
               <div className="flex flex-col items-end space-y-2">
                 <div className="flex items-center space-x-4">
-                  <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200 text-lg px-4 py-2">
+                  <Badge
+                    variant="secondary"
+                    className={`bg-blue-100 text-blue-700 border-blue-200 text-lg px-4 py-2 transition-opacity ${isTeamFetching ? 'opacity-50' : ''}`}
+                    title={seasonLabel ? `World skills rank in ${seasonLabel}` : undefined}
+                  >
                     {team.rank != null ? `Rank #${team.rank}` : 'Unranked'}
                   </Badge>
                   <Badge className={getMatchTypeBadgeColor(team.matchType)} variant="outline">
@@ -248,6 +259,27 @@ export default function TeamDetailPage() {
               </div>
             </div>
 
+            {/* Season: drives the rank above, skills and events below */}
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <span className="text-sm font-medium text-gray-700">Season</span>
+              <Select
+                value={selectedSeasonId || undefined}
+                onValueChange={handleSeasonChange}
+                disabled={isSeasonsLoading}
+              >
+                <SelectTrigger className="w-[260px] bg-white" aria-label="Season">
+                  <SelectValue placeholder="Select a season" />
+                </SelectTrigger>
+                <SelectContent>
+                  {seasons?.map((season) => (
+                    <SelectItem key={season.id} value={season.id.toString()}>
+                      {formatSeasonName(season.name, season.id)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             {/* Skills Section */}
             <Separator />
 
@@ -256,6 +288,8 @@ export default function TeamDetailPage() {
               team={team}
               isLoading={isTeamLoading}
               error={teamError}
+              seasonLabel={seasonLabel}
+              isUpdating={isTeamFetching}
             />
 
             {/* Events Section */}
@@ -266,11 +300,9 @@ export default function TeamDetailPage() {
               events={events || []}
               isLoading={isEventsLoading}
               error={eventsError}
-              onSeasonChange={handleSeasonChange}
               currentSeasonId={selectedSeasonId}
               matchType={team.matchType}
-              seasons={seasons}
-              isSeasonsLoading={isSeasonsLoading}
+              seasonLabel={seasonLabel}
             />
 
             {/* Team Information */}

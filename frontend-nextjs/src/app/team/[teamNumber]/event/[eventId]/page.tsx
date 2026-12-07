@@ -28,6 +28,8 @@ export default function MatchListPage() {
     const divisionId = searchParams.get('divisionId') || '';
     const divisionName = searchParams.get('divisionName') || '';
     const matchType = searchParams.get('matchType') || 'VRC';
+    // Event's season: world ranks and skills on this page come from it
+    const season = searchParams.get('season') || undefined;
     const eventName = searchParams.get('eventName') || 'Event Matches';
     const eventStart = searchParams.get('start') || '';
     const eventEnd = searchParams.get('end') || '';
@@ -60,7 +62,7 @@ export default function MatchListPage() {
         error,
         refetch,
         isRefetching
-    } = useTeamMatches(teamNumber, eventId, divisionId, matchType, refetchInterval);
+    } = useTeamMatches(teamNumber, eventId, divisionId, matchType, refetchInterval, season);
 
     const [predictionMode, setPredictionMode] = useState(false);
 
@@ -78,7 +80,7 @@ export default function MatchListPage() {
 
     // VRC/VEXU: fetch match-analysis performance for the Predict Matches feature.
     // Disable entirely on the VEXIQ path since that card doesn't use it.
-    const { data: performanceList } = useTeamPerformance(isVexiq ? [] : allTeamNumbers, matchType);
+    const { data: performanceList } = useTeamPerformance(isVexiq ? [] : allTeamNumbers, matchType, season);
 
     const performanceMap = useMemo(() => {
         const map: Record<string, PerformanceData> = {};
@@ -90,7 +92,7 @@ export default function MatchListPage() {
 
     // VEXIQ: fetch season-best Driver Skills + rank for the cooperative match-up card.
     // The hook is internally gated on matchType === 'VEXIQ', so this is a no-op elsewhere.
-    const { data: driverSkillsList } = useTeamDriverSkills(allTeamNumbers, matchType);
+    const { data: driverSkillsList } = useTeamDriverSkills(allTeamNumbers, matchType, season);
 
     const skillsMap = useMemo(() => {
         const map: Record<string, TeamDriverSkills> = {};
@@ -123,7 +125,9 @@ export default function MatchListPage() {
     const handleFallbackClick = () => {
         // Navigate to event rankings with return URL set to Team Details page
         // The button on Rankings page says "Back to Team Details", so we route there.
-        const returnUrl = `/team/${teamNumber}`;
+        const teamParams = new URLSearchParams({ matchType });
+        if (season) teamParams.set('season', season);
+        const returnUrl = `/team/${teamNumber}?${teamParams.toString()}`;
 
         const params = new URLSearchParams({
             matchType,
@@ -133,6 +137,7 @@ export default function MatchListPage() {
         });
         if (divisionId) params.append('divisionId', divisionId);
         if (divisionName) params.append('divisionName', divisionName);
+        if (season) params.append('season', season);
         router.push(`/event-rankings/${eventId}?${params.toString()}`);
     };
 

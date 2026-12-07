@@ -34,14 +34,18 @@ export function useTeamMatches(
     eventId: string,
     divisionId: string,
     matchType: string,
-    refetchInterval: number | false = false
+    refetchInterval: number | false = false,
+    season?: string  // event's season: world ranks on the match cards come from it
 ) {
     return useQuery<Match[]>({
-        queryKey: ['teamMatches', teamNumber, eventId, divisionId, matchType],
+        queryKey: ['teamMatches', teamNumber, eventId, divisionId, matchType, season],
         queryFn: async () => {
             const params = new URLSearchParams();
             if (matchType) {
                 params.append('matchType', matchType);
+            }
+            if (season) {
+                params.append('season', season);
             }
 
             const response = await fetch(
