@@ -401,11 +401,12 @@ export async function getTeamPerformance(pool, teamNumbers, seasonId) {
             MAX(s.score) as max_skills
         FROM team_event_stats t
         LEFT JOIN skills_standings s ON t.team_number = s.teamNumber
+             AND s.seasonId = $${teamNumbers.length + 1}
         WHERE t.team_number IN (${placeholders})
         GROUP BY t.team_number
     `;
 
-    const result = await pool.query(query, teamNumbers);
+    const result = await pool.query(query, [...teamNumbers, seasonId]);
 
     return result.rows.map(row => {
         const opr = parseFloat(row.avg_opr) || 0;
@@ -455,8 +456,8 @@ export async function getTeamPerformance(pool, teamNumbers, seasonId) {
  * Season scoping: events.seasonid and events.start_date are not populated
  * by the current ingest pipeline, so we don't filter by season here. All
  * stored team_event_stats rows are from the current VRC season today, so
- * this is safe in practice. The `seasonId` parameter is accepted for
- * forward compatibility but currently unused.
+ * this is safe in practice. The skills terms (max_skills, max_skills_cap)
+ * do use `seasonId`, since skills_standings holds one row per season.
  *
  * TODO(season-scoping): when a second VRC season's data lands in the DB,
  * the population stats (pop_ccwm, pop_win_rate, max_ccwm, max_skills_cap)
@@ -471,7 +472,7 @@ const SHRINKAGE_K = 5;
 export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
   if (teamNumbers.length === 0) return [];
 
-  const placeholders = teamNumbers.map((_, i) => `$${i + 2}`).join(',');
+  const placeholders = teamNumbers.map((_, i) => `$${i + 3}`).join(',');
 
   const query = `
     WITH season_events AS (
@@ -497,7 +498,7 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
     skills_pop AS (
       SELECT percentile_cont(0.99) WITHIN GROUP (ORDER BY score) AS max_skills_cap
       FROM skills_standings
-      WHERE matchtype = $1
+      WHERE matchtype = $1 AND seasonid = $2
     )
     SELECT
       pta.team_number,
@@ -506,7 +507,7 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
       pta.avg_win_rate,
       pta.avg_opr,
       (SELECT MAX(score) FROM skills_standings s
-        WHERE s.teamnumber = pta.team_number AND s.matchtype = $1) AS max_skills,
+        WHERE s.teamnumber = pta.team_number AND s.matchtype = $1 AND s.seasonid = $2) AS max_skills,
       sp.pop_ccwm, sp.pop_win_rate, sp.max_ccwm,
       skp.max_skills_cap
     FROM per_team_avg pta
@@ -515,7 +516,7 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
     WHERE pta.team_number IN (${placeholders});
   `;
 
-  const result = await pool.query(query, ['VRC', ...teamNumbers]);
+  const result = await pool.query(query, ['VRC', seasonId, ...teamNumbers]);
 
   return result.rows.map(row => {
     const n = parseInt(row.n) || 0;

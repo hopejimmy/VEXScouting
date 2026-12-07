@@ -1,147 +1,226 @@
 // src/api/services/skillsRefresh.js
+//
+// Skills standings sync, one season at a time.
+//
+// skills_standings holds one row per (teamNumber, matchType, seasonId). A season
+// sync fetches the season's world skills standings for each grade list of the
+// program, upserts them, and then deletes rows of that season that were not on
+// any list (teams that dropped off). The daily refresh is a season sync of each
+// program's current season; the admin page can sync any season.
+//
+// Only one job (daily refresh or season sync) runs at a time. The backend runs
+// a single replica, so an in-memory lock is enough.
 import fetch from 'node-fetch';
 import { refreshSeasonId } from './seasonResolver.js';
 import { ROBOTEVENTS_ORIGIN } from '../config/robotevents.js';
 
-// In-memory status for admin visibility
-export const refreshStatus = {
-  lastRefreshedAt: null,
-  isRunning: false,
-  lastResult: null,
+// Programs whose standings we sync. The grade lists of each program together
+// make up its world skills ranking.
+export const SKILLS_PROGRAMS = {
+  VRC:   { programId: 1,  label: 'VRC',    grades: ['High School', 'Middle School'] },
+  VEXIQ: { programId: 41, label: 'VEX IQ', grades: ['Middle School', 'Elementary'] },
 };
 
-// Dataset configurations
-const DATASETS = [
-  { matchType: 'VRC',   programId: 1,  gradeLevel: 'High School',       label: 'VRC High School' },
-  { matchType: 'VRC',   programId: 1,  gradeLevel: 'Middle School',     label: 'VRC Middle School' },
-  { matchType: 'VEXIQ', programId: 41, gradeLevel: 'Middle School',     label: 'VEXIQ Middle School' },
-  { matchType: 'VEXIQ', programId: 41, gradeLevel: 'Elementary',        label: 'VEXIQ Elementary School' },
-];
+const HISTORY_SIZE = 10;
+let nextJobId = 1;
+
+// Current job (with live step progress) and the last finished jobs.
+export const jobState = {
+  current: null,
+  history: [],
+};
+
+// Test hooks: shorten the waits between requests.
+export const timing = { betweenListsMs: 1500, retryMs: 5000 };
 
 /**
- * Run the full skills refresh cycle.
- * Resolves season IDs, fetches 4 datasets, upserts into skills_standings.
+ * Start a job unless one is already running.
+ * Returns { job, done } where done resolves when the job finishes, or null if
+ * another job is running. `work(job)` fills job.steps and returns a result
+ * object; a result with `failed: true` marks the job as failed.
  */
-export async function runSkillsRefresh(pool) {
-  if (refreshStatus.isRunning) {
-    console.log('[skills-refresh] Already running, skipping');
-    return;
-  }
+export function startJob(spec, work) {
+  if (jobState.current) return null;
 
-  refreshStatus.isRunning = true;
-  const startTime = Date.now();
-  const results = {};
-  let totalRecords = 0;
-  let failures = 0;
-  let retries = 0;
-
-  console.log(`[skills-refresh] Starting scheduled refresh at ${new Date().toISOString()}`);
-
-  // Step 1: Resolve season IDs (calls API directly to detect changes)
-  const vrcSeasonId = await refreshSeasonId(pool, 1);
-  const vexiqSeasonId = await refreshSeasonId(pool, 41);
-
-  console.log(`[skills-refresh] Season IDs resolved — VRC: ${vrcSeasonId}, VEXIQ: ${vexiqSeasonId}`);
-
-  // Use the DB clock (not the app clock) so it compares cleanly with the
-  // lastUpdated = CURRENT_TIMESTAMP values the upserts below write.
-  const { rows: [{ now: refreshStartedAt }] } = await pool.query('SELECT now() AS now');
-  const failedMatchTypes = new Set();
-
-  // Step 2: Process each dataset
-  for (const dataset of DATASETS) {
-    const seasonId = dataset.programId === 1 ? vrcSeasonId : vexiqSeasonId;
-
-    if (!seasonId) {
-      console.error(`[skills-refresh] ${dataset.label}: SKIPPED — no season ID available`);
-      results[dataset.label] = { records: 0, status: 'skipped' };
-      failures++;
-      failedMatchTypes.add(dataset.matchType);
-      continue;
-    }
-
-    const result = await fetchAndUpsertDataset(pool, seasonId, dataset);
-    results[dataset.label] = result;
-
-    if (result.status === 'success') {
-      totalRecords += result.records;
-      if (result.retried) retries++;
-    } else {
-      failures++;
-      failedMatchTypes.add(dataset.matchType);
-    }
-
-    // Wait 1.5s between datasets to avoid hammering the server
-    if (DATASETS.indexOf(dataset) < DATASETS.length - 1) {
-      await sleep(1500);
-    }
-  }
-
-  // Step 3: Clear stats of teams that are not on the current season's list.
-  // The table is keyed by (teamNumber, matchType) with no season, so a team that
-  // had scores last season but none yet this season would otherwise keep showing
-  // last season's rank and scores. Only done for a program whose datasets all
-  // succeeded, so a failed fetch never blanks good data.
-  const clearedStale = {};
-  for (const matchType of new Set(DATASETS.map(d => d.matchType))) {
-    if (failedMatchTypes.has(matchType)) continue;
-    clearedStale[matchType] = await clearStaleStandings(pool, matchType, refreshStartedAt);
-  }
-
-  const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-
-  refreshStatus.lastRefreshedAt = new Date().toISOString();
-  refreshStatus.isRunning = false;
-  refreshStatus.lastResult = {
-    duration: `${duration}s`,
-    datasets: results,
-    totalRecords,
-    failures,
-    retries,
-    clearedStale,
+  const job = {
+    id: nextJobId++,
+    ...spec,
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    steps: [],
+    result: null,
+    error: null,
   };
+  jobState.current = job;
 
-  console.log(`[skills-refresh] Completed in ${duration}s — ${totalRecords} total records, ${retries} retries, ${failures} failures`);
+  const done = (async () => {
+    try {
+      job.result = await work(job);
+      job.status = job.result?.failed ? 'failed' : 'done';
+    } catch (err) {
+      console.error(`[skills-sync] Job ${job.id} (${job.type}) crashed:`, err);
+      job.status = 'failed';
+      job.error = err.message;
+    } finally {
+      job.finishedAt = new Date().toISOString();
+      job.durationSec = Number(((Date.parse(job.finishedAt) - Date.parse(job.startedAt)) / 1000).toFixed(1));
+      jobState.history.unshift(job);
+      jobState.history.length = Math.min(jobState.history.length, HISTORY_SIZE);
+      jobState.current = null;
+    }
+    return job;
+  })();
+
+  return { job, done };
+}
+
+/** Start a sync of one season. Returns null if a job is running. */
+export function startSeasonSync(pool, { matchType, seasonId }) {
+  return startJob(
+    { type: 'season', matchType, seasonId },
+    job => syncSeason(pool, { matchType, seasonId }, job.steps)
+  );
+}
+
+/** Start the daily refresh (current season of each program). Returns null if a job is running. */
+export function startDailyRefresh(pool) {
+  return startJob({ type: 'daily' }, job => runDailyRefresh(pool, job.steps));
 }
 
 /**
- * Fetch a single dataset from RobotEvents and upsert into skills_standings.
- * Retries once on failure.
+ * Daily refresh: resolve each program's current season from the VEX API (this
+ * is how a new season is picked up) and sync it.
  */
-async function fetchAndUpsertDataset(pool, seasonId, dataset) {
-  let data = null;
-  let retried = false;
+export async function runDailyRefresh(pool, steps = []) {
+  const start = Date.now();
+  console.log(`[skills-sync] Daily refresh started at ${new Date().toISOString()}`);
 
-  // Attempt 1
-  data = await fetchSkillsData(seasonId, dataset.gradeLevel);
-
-  // Retry once on failure
-  if (!data) {
-    console.warn(`[skills-refresh] ${dataset.label}: FAILED (retrying in 5s...)`);
-    retried = true;
-    await sleep(5000);
-    data = await fetchSkillsData(seasonId, dataset.gradeLevel);
+  const programs = [];
+  let failed = false;
+  for (const [matchType, program] of Object.entries(SKILLS_PROGRAMS)) {
+    const seasonId = await refreshSeasonId(pool, program.programId);
+    if (!seasonId) {
+      console.error(`[skills-sync] ${matchType}: SKIPPED — no current season ID available`);
+      steps.push({ label: `${program.label}: current season`, status: 'failed', records: 0, error: 'no current season ID' });
+      programs.push({ matchType, seasonId: null, failed: true });
+      failed = true;
+      continue;
+    }
+    const result = await syncSeason(pool, { matchType, seasonId }, steps);
+    programs.push(result);
+    if (result.failed) failed = true;
   }
 
-  if (!data) {
-    console.error(`[skills-refresh] ${dataset.label}: FAILED after retry`);
-    return { records: 0, status: 'failed', retried };
+  const duration = ((Date.now() - start) / 1000).toFixed(1);
+  console.log(`[skills-sync] Daily refresh finished in ${duration}s${failed ? ' with failures' : ''}`);
+  return { failed, programs };
+}
+
+/**
+ * Sync one season of one program: fetch each grade list, upsert it, then
+ * prune the season's rows that were on no list.
+ *
+ * Pruning only happens when every grade list was fetched and stored and none
+ * came back empty, so a failed or suspiciously empty response never deletes
+ * good data.
+ *
+ * `steps` (optional) receives live progress entries: { label, status, records }.
+ */
+export async function syncSeason(pool, { matchType, seasonId }, steps = []) {
+  const program = SKILLS_PROGRAMS[matchType];
+  if (!program) throw new Error(`Unknown program ${matchType}`);
+  seasonId = Number(seasonId);
+  if (!Number.isInteger(seasonId) || seasonId <= 0) throw new Error(`Invalid season ID ${seasonId}`);
+
+  const tag = `${matchType} season ${seasonId}`;
+  console.log(`[skills-sync] ${tag}: sync started`);
+
+  // DB clock, so it compares cleanly with lastUpdated = CURRENT_TIMESTAMP.
+  const { rows: [{ now: syncStartedAt }] } = await pool.query('SELECT now() AS now');
+
+  const gradeSteps = program.grades.map(grade => {
+    const step = { label: `${program.label} ${seasonId} · ${grade}`, status: 'pending', records: 0 };
+    steps.push(step);
+    return step;
+  });
+  const pruneStep = { label: `${program.label} ${seasonId} · remove teams no longer listed`, status: 'pending', records: 0 };
+  steps.push(pruneStep);
+
+  let records = 0;
+  let allStored = true;
+  let anyEmpty = false;
+
+  for (let i = 0; i < program.grades.length; i++) {
+    const grade = program.grades[i];
+    const step = gradeSteps[i];
+    step.status = 'running';
+
+    const data = await fetchWithRetry(seasonId, grade, `${tag} ${grade}`);
+    if (!data) {
+      step.status = 'failed';
+      step.error = 'fetch failed';
+      allStored = false;
+    } else {
+      try {
+        await upsertStandings(pool, data, { matchType, seasonId });
+        step.status = 'done';
+        step.records = data.length;
+        records += data.length;
+        if (data.length === 0) anyEmpty = true;
+        console.log(`[skills-sync] ${tag} ${grade}: ${data.length} records stored`);
+      } catch (err) {
+        console.error(`[skills-sync] ${tag} ${grade}: DB error — ${err.message}`);
+        step.status = 'failed';
+        step.error = 'database error';
+        allStored = false;
+      }
+    }
+
+    if (i < program.grades.length - 1) await sleep(timing.betweenListsMs);
   }
 
-  // Upsert into database. A transaction needs one dedicated client: BEGIN and
-  // COMMIT sent through pool.query() can land on different connections.
+  let pruned = 0;
+  if (!allStored) {
+    pruneStep.status = 'skipped';
+    pruneStep.error = 'a grade list failed';
+  } else if (anyEmpty) {
+    pruneStep.status = 'skipped';
+    pruneStep.error = 'a grade list was empty';
+  } else {
+    pruneStep.status = 'running';
+    const result = await pool.query(
+      `DELETE FROM skills_standings
+        WHERE matchType = $1 AND seasonId = $2
+          AND (lastUpdated IS NULL OR lastUpdated < $3)`,
+      [matchType, seasonId, syncStartedAt]
+    );
+    pruned = result.rowCount;
+    pruneStep.status = 'done';
+    pruneStep.records = pruned;
+    console.log(`[skills-sync] ${tag}: removed ${pruned} teams no longer on the standings`);
+  }
+
+  return { matchType, seasonId, records, pruned, failed: !allStored };
+}
+
+/**
+ * Upsert one grade list in a single transaction. A transaction needs one
+ * dedicated client: BEGIN and COMMIT sent through pool.query() can land on
+ * different connections.
+ */
+async function upsertStandings(pool, data, { matchType, seasonId }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-
     for (const record of data) {
       await client.query(`
         INSERT INTO skills_standings (
           teamNumber, teamName, organization, eventRegion, countryRegion,
           rank, score, autonomousSkills, driverSkills,
-          highestAutonomousSkills, highestDriverSkills, matchType
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-        ON CONFLICT (teamNumber, matchType) DO UPDATE SET
+          highestAutonomousSkills, highestDriverSkills, matchType, seasonId, lastUpdated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP)
+        ON CONFLICT (teamNumber, matchType, seasonId) DO UPDATE SET
           teamName = EXCLUDED.teamName,
           organization = EXCLUDED.organization,
           eventRegion = EXCLUDED.eventRegion,
@@ -165,57 +244,32 @@ async function fetchAndUpsertDataset(pool, seasonId, dataset) {
         record.scores.driver,
         record.scores.maxProgramming,
         record.scores.maxDriver,
-        dataset.matchType,
+        matchType,
+        seasonId,
       ]);
     }
-
     await client.query('COMMIT');
-    console.log(`[skills-refresh] ${dataset.label}: ${data.length} records updated`);
-    return { records: data.length, status: 'success', retried };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    console.error(`[skills-refresh] ${dataset.label}: DB error — ${err.message}`);
-    return { records: 0, status: 'failed', retried };
+    throw err;
   } finally {
     client.release();
   }
 }
 
-/**
- * Null out rank and skills scores for every team of this matchType that the
- * refresh did not touch, i.e. teams with no entry on the current season's
- * skills standings. The row itself is kept: the team page reads the team's
- * name and organization from it.
- */
-async function clearStaleStandings(pool, matchType, refreshStartedAt) {
-  try {
-    const result = await pool.query(`
-      UPDATE skills_standings SET
-        rank = NULL,
-        score = NULL,
-        autonomousSkills = NULL,
-        driverSkills = NULL,
-        highestAutonomousSkills = NULL,
-        highestDriverSkills = NULL,
-        highestAutonomousTimestamp = NULL,
-        highestDriverTimestamp = NULL,
-        highestAutonomousStopTime = NULL,
-        highestDriverStopTime = NULL
-      WHERE matchType = $1
-        AND (lastUpdated IS NULL OR lastUpdated < $2)
-        AND (rank IS NOT NULL OR score IS NOT NULL)
-    `, [matchType, refreshStartedAt]);
-    console.log(`[skills-refresh] ${matchType}: cleared stale stats for ${result.rowCount} teams not on the current season list`);
-    return result.rowCount;
-  } catch (err) {
-    console.error(`[skills-refresh] ${matchType}: failed to clear stale stats — ${err.message}`);
-    return 0;
-  }
+async function fetchWithRetry(seasonId, gradeLevel, tag) {
+  const data = await fetchSkillsData(seasonId, gradeLevel);
+  if (data) return data;
+  console.warn(`[skills-sync] ${tag}: fetch failed, retrying in ${timing.retryMs / 1000}s`);
+  await sleep(timing.retryMs);
+  const retry = await fetchSkillsData(seasonId, gradeLevel);
+  if (!retry) console.error(`[skills-sync] ${tag}: fetch failed after retry`);
+  return retry;
 }
 
 /**
- * Fetch skills standings from the RobotEvents internal API.
- * This is an undocumented API that does not require authentication.
+ * Fetch skills standings from the VEX events site's internal API.
+ * Undocumented; does not require authentication.
  */
 async function fetchSkillsData(seasonId, gradeLevel) {
   try {
@@ -228,20 +282,18 @@ async function fetchSkillsData(seasonId, gradeLevel) {
     });
 
     if (!response.ok) {
-      console.error(`[skills-refresh] API returned ${response.status} for season ${seasonId}, grade ${gradeLevel}`);
+      console.error(`[skills-sync] API returned ${response.status} for season ${seasonId}, grade ${gradeLevel}`);
       return null;
     }
 
     const data = await response.json();
-
     if (!Array.isArray(data)) {
-      console.error(`[skills-refresh] Unexpected response format for season ${seasonId}, grade ${gradeLevel}`);
+      console.error(`[skills-sync] Unexpected response format for season ${seasonId}, grade ${gradeLevel}`);
       return null;
     }
-
     return data;
   } catch (err) {
-    console.error(`[skills-refresh] Fetch error for season ${seasonId}, grade ${gradeLevel}:`, err.message);
+    console.error(`[skills-sync] Fetch error for season ${seasonId}, grade ${gradeLevel}:`, err.message);
     return null;
   }
 }

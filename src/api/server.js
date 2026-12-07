@@ -18,7 +18,9 @@ import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimit
 import { getCurrentSeasonId } from './services/seasonResolver.js';
 import { ROBOTEVENTS_API_BASE, readRobotEventsJson } from './config/robotevents.js';
 import cron from 'node-cron';
-import { runSkillsRefresh, refreshStatus } from './services/skillsRefresh.js';
+import { startDailyRefresh, startSeasonSync, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
+import { migrateSkillsToSeasons } from './services/skillsMigration.js';
+import * as skillsQueries from './services/skillsQueries.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -260,6 +262,115 @@ async function testDatabaseConnection() {
 // Key: "eventId:TEAMNUMBER" → value: { divisionId: number, divisionName: string }
 const divisionCache = new Map();
 
+// Run the skills_standings season migration. A failure is logged loudly but
+// does not stop the server: everything except skills data keeps working, and
+// the next start retries the migration.
+async function migrateSkillsStandings() {
+  try {
+    const currentSeasons = {
+      VRC: await getCurrentSeasonId(pool, 1),
+      VEXIQ: await getCurrentSeasonId(pool, 41),
+    };
+    const result = await migrateSkillsToSeasons(pool, currentSeasons);
+    if (result.migrated) {
+      console.log(`✅ skills_standings migrated to per-season rows: kept ${JSON.stringify(result.kept)} as current season ` +
+        `${JSON.stringify(currentSeasons)}, deleted ${result.deleted} rows of earlier seasons, tagged ${result.vexu} VEXU rows season 0`);
+    }
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_season_rank ON skills_standings (matchType, seasonId, rank)`);
+  } catch (error) {
+    console.error('🔥 skills_standings season migration FAILED — skills data will not load until it succeeds:', error);
+  }
+}
+
+const PROGRAM_IDS = { VRC: 1, VEXIQ: 41, VEXU: 4 };
+
+/**
+ * Season to read skills for: the `season` query value when given, else the
+ * program's current season. VEXU has no tracked current season; its legacy
+ * uploaded rows live in season 0.
+ */
+async function resolveSkillsSeason(matchType, season) {
+  const requested = parseInt(season, 10);
+  if (Number.isInteger(requested) && requested >= 0) return requested;
+  if (matchType === 'VRC' || matchType === 'VEXIQ') {
+    return await getCurrentSeasonId(pool, PROGRAM_IDS[matchType]);
+  }
+  return 0;
+}
+
+// Event ID -> season ID. An event's season never changes.
+const eventSeasonCache = new Map();
+
+/**
+ * Season to read skills for on an event page: the `season` query value when
+ * given, else the event's season from the VEX API, else the program's current
+ * season.
+ */
+async function resolveEventSkillsSeason(eventId, matchType, season) {
+  if (season !== undefined && season !== '') return resolveSkillsSeason(matchType, season);
+  if (eventSeasonCache.has(eventId)) return eventSeasonCache.get(eventId);
+  try {
+    const response = await fetch(`${ROBOTEVENTS_API_BASE}/events/${encodeURIComponent(eventId)}`, {
+      headers: { 'Authorization': `Bearer ${process.env.ROBOTEVENTS_API_TOKEN}`, 'Accept': 'application/json' },
+    });
+    if (response.ok) {
+      const event = await readRobotEventsJson(response, `event ${eventId}`);
+      if (event?.season?.id) {
+        eventSeasonCache.set(eventId, event.season.id);
+        return event.season.id;
+      }
+    }
+  } catch (err) {
+    console.warn(`Could not read the season of event ${eventId}: ${err.message}`);
+  }
+  return resolveSkillsSeason(matchType);
+}
+
+// Program -> { at, seasons }: VEX season list, cached for 6 hours.
+const programSeasonsCache = new Map();
+const PROGRAM_SEASONS_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * All seasons of a program from the VEX API, most recent first:
+ * [{ id, name, start, end }]. Throws if the API cannot be reached.
+ */
+async function fetchProgramSeasons(matchType) {
+  const programId = PROGRAM_IDS[matchType] || 1;
+  const cached = programSeasonsCache.get(programId);
+  if (cached && Date.now() - cached.at < PROGRAM_SEASONS_TTL_MS) return cached.seasons;
+
+  const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
+  if (!apiToken) throw new Error('RobotEvents API token not configured');
+
+  const response = await fetch(`${ROBOTEVENTS_API_BASE}/seasons?program[]=${programId}&per_page=50`, {
+    headers: { 'Authorization': `Bearer ${apiToken}`, 'Accept': 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(`RobotEvents API error: ${response.status} fetching seasons`);
+  }
+  const data = await readRobotEventsJson(response, 'seasons');
+  const seasons = data.data
+    .map(season => ({ id: season.id, name: season.name, start: season.start, end: season.end }))
+    .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime());
+  programSeasonsCache.set(programId, { at: Date.now(), seasons });
+  return seasons;
+}
+
+/**
+ * Run `fn(matchType, seasonId)` for one program (with the requested or current
+ * season), or, when no program is given, for every program in turn with its
+ * current season, concatenating the results. Old clients did not send a
+ * program; new ones always do.
+ */
+async function forSkillsPrograms(matchType, season, fn) {
+  if (matchType) return fn(matchType, await resolveSkillsSeason(matchType, season));
+  const all = [];
+  for (const mt of ['VRC', 'VEXIQ', 'VEXU']) {
+    all.push(...await fn(mt, await resolveSkillsSeason(mt)));
+  }
+  return all;
+}
+
 // Initialize database schema
 async function initializeDatabase() {
   try {
@@ -291,7 +402,8 @@ async function initializeDatabase() {
         highestDriverStopTime INTEGER,
         matchType TEXT NOT NULL DEFAULT 'VRC',
         lastUpdated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        PRIMARY KEY (teamNumber, matchType)
+        seasonId INTEGER NOT NULL,
+        PRIMARY KEY (teamNumber, matchType, seasonId)
       )
     `);
 
@@ -515,6 +627,9 @@ async function initializeDatabase() {
       console.log('Default admin user created');
     }
 
+    // Skills standings per season (one-time migration from the season-less table)
+    await migrateSkillsStandings();
+
     // Performance indexes for high-traffic endpoints
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamNumber_lower ON skills_standings (LOWER(teamNumber))`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamName_lower ON skills_standings (LOWER(teamName))`);
@@ -620,23 +735,90 @@ app.get('/api/admin/analysis/stream', (req, res) => {
   });
 });
 
-// Skills Refresh Status
+// Skills data jobs: the running job (with per-list progress) and recent history
 app.get('/api/admin/skills-refresh/status', authenticateToken, requireRole('admin'), (req, res) => {
-  res.json(refreshStatus);
+  res.json(jobState);
 });
 
-// Skills Refresh Manual Trigger
+// Run the daily refresh (current season of each program) now
 app.post('/api/admin/skills-refresh/trigger', authenticateToken, requireRole('admin'), (req, res) => {
-  if (refreshStatus.isRunning) {
-    return res.status(409).json({ error: 'Skills refresh already running' });
+  const started = startDailyRefresh(pool);
+  if (!started) {
+    return res.status(409).json({ error: 'A skills data job is already running', current: jobState.current });
+  }
+  res.status(202).json({ message: 'Skills refresh started', job: started.job });
+});
+
+// Seasons of a program with how much skills data each has (admin Skills Data page)
+app.get('/api/admin/skills/seasons', authenticateToken, requireRole('admin'), async (req, res) => {
+  const { matchType } = req.query;
+  if (!SKILLS_PROGRAMS[matchType]) {
+    return res.status(400).json({ error: `matchType must be one of ${Object.keys(SKILLS_PROGRAMS).join(', ')}` });
+  }
+  try {
+    const [withData, currentSeasonId] = await Promise.all([
+      skillsQueries.listSeasonsWithData(pool, matchType),
+      getCurrentSeasonId(pool, PROGRAM_IDS[matchType]),
+    ]);
+    let vexSeasons = [];
+    let vexSeasonsError = null;
+    try {
+      vexSeasons = (await fetchProgramSeasons(matchType)).filter(s => !s.start || new Date(s.start) <= new Date());
+    } catch (err) {
+      vexSeasonsError = err.message;
+    }
+
+    const byId = new Map(withData.map(d => [d.seasonId, d]));
+    const seasons = vexSeasons.map(s => ({
+      seasonId: s.id,
+      name: s.name,
+      start: s.start,
+      teams: byId.get(s.id)?.teams || 0,
+      lastUpdated: byId.get(s.id)?.lastUpdated || null,
+      isCurrent: s.id === currentSeasonId,
+    }));
+    // Seasons with data that the VEX list did not include (e.g. the list failed to load)
+    for (const d of withData) {
+      if (!vexSeasons.some(s => s.id === d.seasonId)) {
+        seasons.push({ seasonId: d.seasonId, name: null, start: null, teams: d.teams, lastUpdated: d.lastUpdated, isCurrent: d.seasonId === currentSeasonId });
+      }
+    }
+    seasons.sort((a, b) => b.seasonId - a.seasonId);
+    res.json({ matchType, currentSeasonId, seasons, vexSeasonsError });
+  } catch (error) {
+    console.error('Error listing skills seasons:', error);
+    res.status(500).json({ error: 'Error listing skills seasons' });
+  }
+});
+
+// Load or re-sync one season of skills standings from the VEX API
+app.post('/api/admin/skills/sync', authenticateToken, requireRole('admin'), async (req, res) => {
+  const { matchType } = req.body || {};
+  const seasonId = parseInt(req.body?.seasonId, 10);
+  if (!SKILLS_PROGRAMS[matchType]) {
+    return res.status(400).json({ error: `matchType must be one of ${Object.keys(SKILLS_PROGRAMS).join(', ')}` });
+  }
+  if (!Number.isInteger(seasonId) || seasonId <= 0) {
+    return res.status(400).json({ error: 'seasonId must be a positive integer' });
   }
 
-  // Run in background — don't await
-  runSkillsRefresh(pool).catch(err => {
-    console.error('[skills-refresh] Manual trigger error:', err);
-  });
+  // The skills endpoint returns any program's season, so make sure the season
+  // belongs to this program: syncing an IQ season as VRC would store IQ teams
+  // as VRC teams.
+  try {
+    const seasons = await fetchProgramSeasons(matchType);
+    if (!seasons.some(s => s.id === seasonId)) {
+      return res.status(400).json({ error: `Season ${seasonId} is not a ${matchType} season` });
+    }
+  } catch (err) {
+    return res.status(502).json({ error: `Could not verify the season with the VEX API: ${err.message}` });
+  }
 
-  res.json({ message: 'Skills refresh started' });
+  const started = startSeasonSync(pool, { matchType, seasonId });
+  if (!started) {
+    return res.status(409).json({ error: 'A skills data job is already running', current: jobState.current });
+  }
+  res.status(202).json({ message: `Sync of ${matchType} season ${seasonId} started`, job: started.job });
 });
 
 // 5. Manage Tracked Teams (Get)
@@ -878,10 +1060,10 @@ async function startServer() {
       // Start daily skills refresh cron job
       const cronSchedule = process.env.SKILLS_REFRESH_CRON || '0 3 * * *';
       cron.schedule(cronSchedule, () => {
-        console.log('[skills-refresh] Cron triggered');
-        runSkillsRefresh(pool).catch(err => {
-          console.error('[skills-refresh] Cron execution error:', err);
-        });
+        console.log('[skills-sync] Cron triggered');
+        if (!startDailyRefresh(pool)) {
+          console.warn('[skills-sync] Cron run skipped: another skills data job is running');
+        }
       }, { timezone: 'UTC' });
       console.log(`⏰ Skills refresh cron scheduled: ${cronSchedule} (UTC)`);
     });
@@ -1089,6 +1271,12 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
     return res.status(400).json({ error: 'Invalid match type. Must be one of: VRC, VEXIQ, VEXU' });
   }
 
+  // Season the rows belong to: the given seasonId, else the program's current season.
+  const seasonId = await resolveSkillsSeason(matchType, req.body.seasonId);
+  if (seasonId === null || seasonId === undefined) {
+    return res.status(400).json({ error: `No current season known for ${matchType}; pass seasonId` });
+  }
+
   const results = [];
   const stream = Readable.from(req.file.buffer.toString());
 
@@ -1096,8 +1284,10 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
     .pipe(csv())
     .on('data', (data) => results.push(data))
     .on('end', async () => {
+      // A transaction needs one dedicated client
+      const client = await pool.connect();
       try {
-        await pool.query('BEGIN');
+        await client.query('BEGIN');
 
         for (const record of results) {
           const mappedRecord = {
@@ -1116,13 +1306,13 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
           };
 
           // Upsert query using ON CONFLICT with composite key
-          await pool.query(`
+          await client.query(`
             INSERT INTO skills_standings (
               teamNumber, teamName, organization, eventRegion, countryRegion,
               rank, score, autonomousSkills, driverSkills,
-              highestAutonomousSkills, highestDriverSkills, matchType
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            ON CONFLICT (teamNumber, matchType) DO UPDATE SET
+              highestAutonomousSkills, highestDriverSkills, matchType, seasonId
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            ON CONFLICT (teamNumber, matchType, seasonId) DO UPDATE SET
               teamName = EXCLUDED.teamName,
               organization = EXCLUDED.organization,
               eventRegion = EXCLUDED.eventRegion,
@@ -1146,23 +1336,27 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
             mappedRecord.driverSkills,
             mappedRecord.highestAutonomousSkills,
             mappedRecord.highestDriverSkills,
-            mappedRecord.matchType
+            mappedRecord.matchType,
+            seasonId
           ]);
         }
 
-        await pool.query('COMMIT');
+        await client.query('COMMIT');
 
         // matches memory storage now, so no file to unlink
 
         res.json({
-          message: `CSV data processed successfully for ${matchType}`,
+          message: `CSV data processed successfully for ${matchType} season ${seasonId}`,
           recordsProcessed: results.length,
-          matchType: matchType
+          matchType: matchType,
+          seasonId
         });
       } catch (error) {
-        await pool.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error('CSV processing error:', error);
         res.status(500).json({ error: 'Error processing CSV file' });
+      } finally {
+        client.release();
       }
     });
 });
@@ -1170,53 +1364,14 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
 // Get all teams
 app.get('/api/teams', async (req, res) => {
   try {
-    const { matchType, teams: teamsParam } = req.query;
+    // ?teams=1A,2B&matchType=VEXIQ&season=196 — identity from each team's
+    // latest season, stats from the requested (default: current) season.
+    const { matchType, teams: teamsParam, season } = req.query;
+    const teamList = teamsParam ? teamsParam.split(',').map(t => t.trim()).filter(Boolean) : null;
 
-    let query = 'SELECT * FROM skills_standings';
-    let params = [];
-    let conditions = [];
-
-    if (matchType) {
-      conditions.push(`matchtype = $${params.length + 1}`);
-      params.push(matchType);
-    }
-
-    if (teamsParam) {
-      const teamList = teamsParam.split(',').map(t => t.trim());
-      conditions.push(`teamNumber = ANY($${params.length + 1})`);
-      params.push(teamList);
-    }
-
-    if (conditions.length > 0) {
-      query += ' WHERE ' + conditions.join(' AND ');
-    }
-
-    query += ' ORDER BY rank NULLS LAST';
-
-    const result = await pool.query(query, params);
-
-    // Transform the response to use camelCase property names
-    const teams = result.rows.map(team => ({
-      teamNumber: team.teamnumber,
-      teamName: team.teamname,
-      organization: team.organization,
-      eventRegion: team.eventregion,
-      city: team.eventregion?.split(',')[0]?.trim() || '',
-      country: team.countryregion || '',
-      countryRegion: team.countryregion,
-      rank: team.rank,
-      score: team.score,
-      autonomousSkills: team.autonomousskills,
-      driverSkills: team.driverskills,
-      highestAutonomousSkills: team.highestautonomousskills,
-      highestDriverSkills: team.highestdriverskills,
-      highestAutonomousTimestamp: team.highestautonomoustimestamp,
-      highestDriverTimestamp: team.highestdrivertimestamp,
-      highestAutonomousStopTime: team.highestautonomousstoptime,
-      highestDriverStopTime: team.highestdriverstoptime,
-      matchType: team.matchtype || 'VRC',
-      lastUpdated: team.lastupdated
-    }));
+    const teams = await forSkillsPrograms(matchType, season, (mt, seasonId) => teamList
+      ? skillsQueries.getTeams(pool, { teamNumbers: teamList, matchType: mt, seasonId })
+      : skillsQueries.searchTeams(pool, { q: '', matchType: mt, seasonId }));
     res.json(teams);
   } catch (error) {
     console.error('Error fetching teams:', error);
@@ -1230,7 +1385,7 @@ app.get('/api/teams', async (req, res) => {
 // as the :teamNumber param and routes the request into the wrong handler.
 app.get('/api/teams/skills-batch', async (req, res) => {
   try {
-    const { teams, matchType } = req.query;
+    const { teams, matchType, season } = req.query;
     if (!teams) {
       return res.status(400).json({ error: 'teams parameter required (comma-separated list)' });
     }
@@ -1243,21 +1398,8 @@ app.get('/api/teams/skills-batch', async (req, res) => {
       return res.json([]);
     }
 
-    const result = await pool.query(
-      `SELECT teamNumber, highestDriverSkills, rank
-         FROM skills_standings
-        WHERE teamNumber = ANY($1)
-          AND matchType = $2`,
-      [teamList, matchType]
-    );
-
-    const rows = result.rows.map(r => ({
-      teamNumber: r.teamnumber,
-      highestDriverSkills: r.highestdriverskills,
-      rank: r.rank,
-    }));
-
-    res.json(rows);
+    const seasonId = await resolveSkillsSeason(matchType, season);
+    res.json(await skillsQueries.getSkillsBatch(pool, { teamNumbers: teamList, matchType, seasonId }));
   } catch (error) {
     console.error('Error fetching skills batch:', error);
     res.status(500).json({ error: 'Error fetching skills batch' });
@@ -1267,39 +1409,17 @@ app.get('/api/teams/skills-batch', async (req, res) => {
 // Get team by number
 app.get('/api/teams/:teamNumber', async (req, res) => {
   try {
-    const { matchType } = req.query;
-    let query = 'SELECT * FROM skills_standings WHERE teamNumber = $1';
-    const params = [req.params.teamNumber];
-    if (matchType) {
-      query += ' AND matchType = $2';
-      params.push(matchType);
-    }
-    const result = await pool.query(query, params);
-    if (result.rows.length === 0) {
+    // Identity from the team's latest season in the program; stats from the
+    // requested (default: current) season, null when it has none there.
+    const { teamNumber } = req.params;
+    const matchType = req.query.matchType || await skillsQueries.latestMatchTypeOf(pool, teamNumber);
+    const seasonId = matchType ? await resolveSkillsSeason(matchType, req.query.season) : null;
+    const team = matchType
+      ? await skillsQueries.getTeam(pool, { teamNumber, matchType, seasonId })
+      : null;
+    if (!team) {
       res.status(404).json({ error: 'Team not found' });
     } else {
-      // Transform the response to use camelCase property names
-      const team = {
-        teamNumber: result.rows[0].teamnumber,
-        teamName: result.rows[0].teamname,
-        organization: result.rows[0].organization,
-        eventRegion: result.rows[0].eventregion,
-        city: result.rows[0].eventregion?.split(',')[0]?.trim() || '',
-        country: result.rows[0].countryregion || '',
-        countryRegion: result.rows[0].countryregion,
-        rank: result.rows[0].rank,
-        score: result.rows[0].score,
-        autonomousSkills: result.rows[0].autonomousskills,
-        driverSkills: result.rows[0].driverskills,
-        highestAutonomousSkills: result.rows[0].highestautonomousskills,
-        highestDriverSkills: result.rows[0].highestdriverskills,
-        highestAutonomousTimestamp: result.rows[0].highestautonomoustimestamp,
-        highestDriverTimestamp: result.rows[0].highestdrivertimestamp,
-        highestAutonomousStopTime: result.rows[0].highestautonomousstoptime,
-        highestDriverStopTime: result.rows[0].highestdriverstoptime,
-        matchType: result.rows[0].matchtype || 'VRC',
-        lastUpdated: result.rows[0].lastupdated
-      };
       res.json(team);
     }
   } catch (error) {
@@ -1317,8 +1437,8 @@ app.get('/api/analysis/performance', async (req, res) => {
     }
 
     const teamList = teams.split(',').map(t => t.trim());
-    const seasonId = req.query.season || await getCurrentSeasonId(pool, 1) || 197;
     const matchType = req.query.matchType || 'VRC';
+    const seasonId = await resolveSkillsSeason(matchType, req.query.season);
 
     // 1. Ensure caching (Trigger orchestrator)
     // 1. Ensure caching: SKIPPED
@@ -1347,43 +1467,12 @@ app.get('/api/analysis/performance', async (req, res) => {
 
 // Search teams
 app.get('/api/search', async (req, res) => {
-  const { q, matchType } = req.query;
+  // Any team known in the program (any season) whose number or name matches;
+  // stats from the requested (default: current) season, unranked teams last.
+  const { q, matchType, season } = req.query;
   try {
-    let query = 'SELECT * FROM skills_standings WHERE (LOWER(teamNumber) LIKE LOWER($1) OR LOWER(teamName) LIKE LOWER($1))';
-    let params = [`%${q}%`];
-
-    if (matchType) {
-      query += ' AND matchtype = $2';  // Use lowercase 'matchtype' column name
-      params.push(matchType);
-    }
-
-    query += ' ORDER BY rank NULLS LAST';
-
-    const result = await pool.query(query, params);
-
-    // Transform the response to use camelCase property names
-    const teams = result.rows.map(team => ({
-      teamNumber: team.teamnumber,
-      teamName: team.teamname,
-      organization: team.organization,
-      eventRegion: team.eventregion,
-      city: team.eventregion?.split(',')[0]?.trim() || '',
-      country: team.countryregion || '',
-      countryRegion: team.countryregion,
-      rank: team.rank,
-      score: team.score,
-      autonomousSkills: team.autonomousskills,
-      driverSkills: team.driverskills,
-      highestAutonomousSkills: team.highestautonomousskills,
-      highestDriverSkills: team.highestdriverskills,
-      highestAutonomousTimestamp: team.highestautonomoustimestamp,
-      highestDriverTimestamp: team.highestdrivertimestamp,
-      highestAutonomousStopTime: team.highestautonomousstoptime,
-      highestDriverStopTime: team.highestdriverstoptime,
-      matchType: team.matchtype || 'VRC',
-      lastUpdated: team.lastupdated
-    }));
-
+    const teams = await forSkillsPrograms(matchType, season, (mt, seasonId) =>
+      skillsQueries.searchTeams(pool, { q: q || '', matchType: mt, seasonId }));
     res.json({ teams, total: teams.length });
   } catch (error) {
     console.error('Error searching teams:', error);
@@ -1693,33 +1782,14 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       });
     }
 
-    // Step 2: Query local database for world rankings of these teams
-    // score IS NULL = team has no skills score this season (stats cleared by the refresh)
-    let query = `
-      SELECT * FROM skills_standings 
-      WHERE teamNumber = ANY($1)
-        AND score IS NOT NULL
-    `;
-    let params = [teamNumbers];
-
-    if (matchType) {
-      query += ' AND matchType = $2';
-      params.push(matchType);
-    }
-
-    // Sort by: 1) Combined Score 2) Auto Skills 3) Driver Skills 4) World Rank
-    query += `
-      ORDER BY 
-        score DESC,
-        highestAutonomousSkills DESC,
-        highestDriverSkills DESC,
-        rank ASC
-    `;
-
-    const result = await pool.query(query, params);
+    // Step 2: World skills standings of these teams in the event's season,
+    // sorted by combined score, autonomous, driver, world rank.
+    const skillsMatchType = matchType || 'VRC';
+    const seasonId = await resolveEventSkillsSeason(eventId, skillsMatchType, req.query.season);
+    const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType: skillsMatchType, seasonId });
 
     // Step 3: Transform data and add event rank + grade
-    const rankings = result.rows.map((team, index) => ({
+    const rankings = skillsRows.map((team, index) => ({
       eventRank: index + 1,
       teamNumber: team.teamnumber,
       teamName: team.teamname,
@@ -1748,6 +1818,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       eventId: parseInt(eventId),
       eventName: eventInfo?.name || 'Unknown Event',
       matchType: matchType || 'VRC',
+      seasonId,
       grade: grade || 'All',
       divisionId: parsedDivisionId || null,
       divisionName: divisionName || null,
@@ -1973,20 +2044,12 @@ app.get('/api/teams/:teamNumber/events/:eventId/divisions/:divId/matches', async
     });
 
     // Step 4: Fetch rankings for all these teams from internal database
+    // World ranks are from the event's season.
     const teamList = Array.from(teamNumbers);
     if (teamList.length > 0) {
-      const placeholders = teamList.map((_, i) => `$${i + 2}`).join(',');
-      const query = `
-        SELECT teamNumber, rank, matchType 
-        FROM skills_standings 
-        WHERE matchType = $1 AND teamNumber IN (${placeholders})
-      `;
-
-      const rankingsResult = await pool.query(query, [matchType || 'VRC', ...teamList]);
-      const rankingsMap = new Map();
-      rankingsResult.rows.forEach(row => {
-        rankingsMap.set(row.teamnumber, row.rank);
-      });
+      const skillsMatchType = matchType || 'VRC';
+      const seasonId = await resolveEventSkillsSeason(eventId, skillsMatchType, req.query.season);
+      const rankingsMap = await skillsQueries.getRankMap(pool, { teamNumbers: teamList, matchType: skillsMatchType, seasonId });
 
       // Step 5: Enrich matches with rankings
       const enrichedMatches = matches.map(match => ({
@@ -2105,6 +2168,38 @@ app.get('/api/teams/:teamNumber/events/:eventId/awards', async (req, res) => {
     console.error('Error fetching team awards:', error);
     // Return empty array instead of error to avoid breaking UI
     res.json([]);
+  }
+});
+
+// Seasons of a program that have skills standings, for the season pickers.
+// The program's current season is always included, even before its first sync.
+// [{ seasonId, name, teams, lastUpdated, isCurrent }], newest first.
+app.get('/api/skills/seasons', async (req, res) => {
+  const matchType = req.query.matchType || 'VRC';
+  if (!SKILLS_PROGRAMS[matchType]) {
+    return res.status(400).json({ error: `matchType must be one of ${Object.keys(SKILLS_PROGRAMS).join(', ')}` });
+  }
+  try {
+    const [withData, currentSeasonId] = await Promise.all([
+      skillsQueries.listSeasonsWithData(pool, matchType),
+      getCurrentSeasonId(pool, PROGRAM_IDS[matchType]),
+    ]);
+    let names = new Map();
+    try {
+      names = new Map((await fetchProgramSeasons(matchType)).map(s => [s.id, s.name]));
+    } catch (err) {
+      console.warn(`Season names unavailable for ${matchType}: ${err.message}`);
+    }
+
+    const seasons = withData.map(d => ({ ...d, name: names.get(d.seasonId) || null, isCurrent: d.seasonId === currentSeasonId }));
+    if (currentSeasonId && !seasons.some(s => s.seasonId === currentSeasonId)) {
+      seasons.push({ seasonId: currentSeasonId, teams: 0, lastUpdated: null, name: names.get(currentSeasonId) || null, isCurrent: true });
+    }
+    seasons.sort((a, b) => b.seasonId - a.seasonId);
+    res.json(seasons);
+  } catch (error) {
+    console.error('Error listing skills seasons:', error);
+    res.status(500).json({ error: 'Error listing skills seasons' });
   }
 });
 

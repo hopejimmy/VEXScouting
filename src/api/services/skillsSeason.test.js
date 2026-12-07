@@ -1,0 +1,299 @@
+// Tests for season-scoped skills standings: the one-time migration, season
+// sync + prune, the job lock, and the season-scoped queries.
+//
+// Needs a throwaway Postgres: TEST_DATABASE_URL=postgres://... node --test
+// Every test recreates the tables it uses. Skipped when TEST_DATABASE_URL is
+// not set. The VEX events API is replaced by a local fake server.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import pg from 'pg';
+
+const DB_URL = process.env.TEST_DATABASE_URL;
+const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
+
+// ---- fake VEX API ---------------------------------------------------------
+// skills[seasonId][grade] = array of records, or a number = HTTP error status
+const fake = { skills: {}, currentSeason: { 1: 204, 41: 203 }, requests: [] };
+
+const record = (num, rank, score, name = `Team ${num}`) => ({
+  rank,
+  team: { team: num, teamName: name, organization: `${name} Org`, eventRegion: 'Ontario', country: 'Canada' },
+  scores: { score, programming: Math.floor(score / 2), driver: Math.ceil(score / 2), maxProgramming: Math.floor(score / 2), maxDriver: Math.ceil(score / 2) },
+});
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  fake.requests.push(url.pathname + url.search);
+  const json = (body, status = 200) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (url.pathname === '/api/v2/seasons') {
+    const program = Number(url.searchParams.get('program[]'));
+    return json({ data: [{ id: fake.currentSeason[program], name: 'Current', start: '2026-04-01' }] });
+  }
+  const m = url.pathname.match(/^\/api\/seasons\/(\d+)\/skills$/);
+  if (m) {
+    const list = fake.skills[m[1]]?.[url.searchParams.get('grade_level')];
+    if (typeof list === 'number') return json({ error: 'boom' }, list);
+    return json(list || []);
+  }
+  json({ error: 'not found' }, 404);
+});
+
+let pool;
+let mod; // modules under test, imported after the fake API origin is set
+
+before(async () => {
+  if (skip) return;
+  await new Promise(r => server.listen(0, r));
+  process.env.ROBOTEVENTS_API_ORIGIN = `http://localhost:${server.address().port}`;
+  process.env.ROBOTEVENTS_API_TOKEN = 'test';
+  pool = new pg.Pool({ connectionString: DB_URL });
+  mod = {
+    ...(await import('./skillsMigration.js')),
+    ...(await import('./skillsRefresh.js')),
+    queries: await import('./skillsQueries.js'),
+  };
+  mod.timing.betweenListsMs = 0;
+  mod.timing.retryMs = 0;
+});
+
+after(async () => {
+  if (skip) return;
+  await pool.end();
+  server.close();
+});
+
+// ---- schema helpers -------------------------------------------------------
+const COLUMNS = `
+  teamNumber TEXT NOT NULL, teamName TEXT, organization TEXT, eventRegion TEXT, countryRegion TEXT,
+  rank INTEGER, score INTEGER, autonomousSkills INTEGER, driverSkills INTEGER,
+  highestAutonomousSkills INTEGER, highestDriverSkills INTEGER,
+  highestAutonomousTimestamp TEXT, highestDriverTimestamp TEXT,
+  highestAutonomousStopTime INTEGER, highestDriverStopTime INTEGER,
+  matchType TEXT NOT NULL DEFAULT 'VRC', lastUpdated TIMESTAMP DEFAULT CURRENT_TIMESTAMP`;
+
+async function oldSchema() {
+  await pool.query('DROP TABLE IF EXISTS skills_standings');
+  await pool.query(`CREATE TABLE skills_standings (${COLUMNS}, PRIMARY KEY (teamNumber, matchType))`);
+}
+
+async function newSchema() {
+  await pool.query('DROP TABLE IF EXISTS skills_standings');
+  await pool.query(`CREATE TABLE skills_standings (${COLUMNS}, seasonId INTEGER NOT NULL,
+    PRIMARY KEY (teamNumber, matchType, seasonId))`);
+  await pool.query('DROP TABLE IF EXISTS season_config');
+  await pool.query(`CREATE TABLE season_config (program TEXT PRIMARY KEY, season_id INTEGER, season_name TEXT, updated_at TIMESTAMP)`);
+}
+
+const insertOld = (num, matchType, rank, score, lastUpdated) => pool.query(
+  `INSERT INTO skills_standings (teamNumber, teamName, matchType, rank, score, lastUpdated)
+   VALUES ($1, $1, $2, $3, $4, $5)`, [num, matchType, rank, score, lastUpdated]);
+
+const insertNew = (num, matchType, seasonId, rank, score, name = `Team ${num}`) => pool.query(
+  `INSERT INTO skills_standings (teamNumber, teamName, organization, matchType, seasonId, rank, score,
+     autonomousSkills, driverSkills, highestAutonomousSkills, highestDriverSkills)
+   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, $8)`,
+  [num, name, `${name} Org`, matchType, seasonId, rank, score, score == null ? null : Math.floor(score / 2)]);
+
+const rows = async (sql, params) => (await pool.query(sql, params)).rows;
+const primaryKey = async () => (await rows(`
+  SELECT a.attname FROM pg_index i
+    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+   WHERE i.indrelid = 'skills_standings'::regclass AND i.indisprimary ORDER BY a.attname`)).map(r => r.attname);
+
+// ---- migration ------------------------------------------------------------
+test('migration (before a PR #75 refresh): keeps the latest refresh, deletes older rows, VEXU -> 0', { skip }, async () => {
+  await oldSchema();
+  await insertOld('1A', 'VRC', 1, 300, '2026-12-07 03:00');      // latest refresh
+  await insertOld('2B', 'VRC', 2, 250, '2026-12-07 03:04');      // latest refresh, later in the run
+  await insertOld('OLD1', 'VRC', 9, 100, '2026-05-01 03:00');    // last season, still ranked
+  await insertOld('3C', 'VEXIQ', 1, 150, '2026-12-07 03:10');
+  await insertOld('OLD2', 'VEXIQ', 4, 90, '2026-04-30 03:00');
+  await insertOld('U1', 'VEXU', 1, 50, '2025-01-01 00:00');
+
+  const result = await mod.migrateSkillsToSeasons(pool, { VRC: 204, VEXIQ: 203 });
+  assert.deepEqual(result, { migrated: true, kept: { VRC: 2, VEXIQ: 1 }, deleted: 2, vexu: 1 });
+  assert.deepEqual(
+    await rows('SELECT teamnumber, matchtype, seasonid FROM skills_standings ORDER BY teamnumber'),
+    [
+      { teamnumber: '1A', matchtype: 'VRC', seasonid: 204 },
+      { teamnumber: '2B', matchtype: 'VRC', seasonid: 204 },
+      { teamnumber: '3C', matchtype: 'VEXIQ', seasonid: 203 },
+      { teamnumber: 'U1', matchtype: 'VEXU', seasonid: 0 },
+    ]);
+  assert.deepEqual(await primaryKey(), ['matchtype', 'seasonid', 'teamnumber']);
+  const [{ is_nullable }] = await rows(`SELECT is_nullable FROM information_schema.columns
+    WHERE table_name = 'skills_standings' AND column_name = 'seasonid'`);
+  assert.equal(is_nullable, 'NO');
+
+  // Second run is a no-op
+  assert.deepEqual(await mod.migrateSkillsToSeasons(pool, { VRC: 204, VEXIQ: 203 }), { migrated: false });
+});
+
+test('migration (after a PR #75 refresh): stale rows already have null stats and are deleted', { skip }, async () => {
+  await oldSchema();
+  await insertOld('1A', 'VRC', 1, 300, '2026-12-08 03:00');
+  await insertOld('OLD1', 'VRC', null, null, '2026-05-01 03:00');
+  const result = await mod.migrateSkillsToSeasons(pool, { VRC: 204, VEXIQ: 203 });
+  assert.deepEqual(result.kept, { VRC: 1, VEXIQ: 0 });
+  assert.equal(result.deleted, 1);
+  assert.deepEqual(await rows('SELECT teamnumber, seasonid FROM skills_standings'), [{ teamnumber: '1A', seasonid: 204 }]);
+});
+
+test('migration aborts without changes when a program with rows has no current season', { skip }, async () => {
+  await oldSchema();
+  await insertOld('1A', 'VRC', 1, 300, '2026-12-07 03:00');
+  await assert.rejects(mod.migrateSkillsToSeasons(pool, { VRC: null, VEXIQ: 203 }), /no current season known for VRC/);
+  const cols = await rows(`SELECT column_name FROM information_schema.columns
+    WHERE table_name = 'skills_standings' AND column_name = 'seasonid'`);
+  assert.equal(cols.length, 0);
+  assert.equal((await rows('SELECT COUNT(*)::int AS n FROM skills_standings'))[0].n, 1);
+  assert.deepEqual(await primaryKey(), ['matchtype', 'teamnumber']);
+});
+
+// ---- season sync ----------------------------------------------------------
+test('syncSeason stores rows under the season and leaves other seasons alone', { skip }, async () => {
+  await newSchema();
+  await insertNew('1A', 'VEXIQ', 203, 1, 200);                     // current season, untouched
+  fake.skills = { 196: { 'Middle School': [record('1A', 3, 150), record('2B', 1, 180)], Elementary: [record('9E', 2, 170)] } };
+
+  const steps = [];
+  const result = await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 196 }, steps);
+  assert.deepEqual(result, { matchType: 'VEXIQ', seasonId: 196, records: 3, pruned: 0, failed: false });
+  assert.deepEqual(steps.map(s => [s.status, s.records]), [['done', 2], ['done', 1], ['done', 0]]);
+  assert.deepEqual(
+    await rows('SELECT teamnumber, seasonid, rank, score FROM skills_standings ORDER BY seasonid, teamnumber'),
+    [
+      { teamnumber: '1A', seasonid: 196, rank: 3, score: 150 },
+      { teamnumber: '2B', seasonid: 196, rank: 1, score: 180 },
+      { teamnumber: '9E', seasonid: 196, rank: 2, score: 170 },
+      { teamnumber: '1A', seasonid: 203, rank: 1, score: 200 },
+    ]);
+});
+
+test('re-sync prunes teams that dropped off; a failed or empty list prunes nothing', { skip }, async () => {
+  await newSchema();
+  fake.skills = { 196: { 'Middle School': [record('1A', 1, 150), record('2B', 2, 140)], Elementary: [record('9E', 3, 130)] } };
+  await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 196 });
+
+  // 2B drops off, but the Elementary list fails: nothing pruned
+  fake.skills[196]['Middle School'] = [record('1A', 1, 155)];
+  fake.skills[196].Elementary = 500;
+  let steps = [];
+  let result = await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 196 }, steps);
+  assert.equal(result.failed, true);
+  assert.equal(result.pruned, 0);
+  assert.deepEqual(steps.map(s => s.status), ['done', 'failed', 'skipped']);
+  assert.equal((await rows(`SELECT COUNT(*)::int AS n FROM skills_standings`))[0].n, 3);
+
+  // An empty list is suspicious: nothing pruned either
+  fake.skills[196].Elementary = [];
+  steps = [];
+  result = await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 196 }, steps);
+  assert.equal(result.pruned, 0);
+  assert.equal(steps[2].status, 'skipped');
+
+  // Both lists fine: 2B is pruned, 1A updated, 9E kept
+  fake.skills[196].Elementary = [record('9E', 3, 130)];
+  result = await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 196 });
+  assert.equal(result.pruned, 1);
+  assert.deepEqual(
+    await rows('SELECT teamnumber, score FROM skills_standings ORDER BY teamnumber'),
+    [{ teamnumber: '1A', score: 155 }, { teamnumber: '9E', score: 130 }]);
+});
+
+test('syncSeason rejects unknown programs and bad season IDs', { skip }, async () => {
+  await assert.rejects(mod.syncSeason(pool, { matchType: 'VEXU', seasonId: 198 }), /Unknown program/);
+  await assert.rejects(mod.syncSeason(pool, { matchType: 'VRC', seasonId: 'abc' }), /Invalid season/);
+});
+
+// ---- job runner -----------------------------------------------------------
+test('only one job runs at a time; the daily refresh syncs each current season', { skip }, async () => {
+  await newSchema();
+  fake.skills = {
+    204: { 'High School': [record('1A', 1, 300)], 'Middle School': [record('2M', 2, 200)] },
+    203: { 'Middle School': [record('3C', 1, 150)], Elementary: [record('4E', 2, 120)] },
+  };
+
+  const daily = mod.startDailyRefresh(pool);
+  assert.ok(daily);
+  assert.equal(mod.jobState.current.type, 'daily');
+  assert.equal(mod.startSeasonSync(pool, { matchType: 'VRC', seasonId: 197 }), null, 'second job refused');
+  assert.equal(mod.startDailyRefresh(pool), null, 'cron refused while a job runs');
+
+  const job = await daily.done;
+  assert.equal(job.status, 'done');
+  assert.equal(mod.jobState.current, null);
+  assert.equal(mod.jobState.history[0].id, job.id);
+  assert.deepEqual(job.result.programs.map(p => [p.matchType, p.seasonId, p.records]), [['VRC', 204, 2], ['VEXIQ', 203, 2]]);
+  assert.equal(job.steps.length, 6);
+  assert.deepEqual(
+    await rows('SELECT matchtype, seasonid, COUNT(*)::int AS n FROM skills_standings GROUP BY 1, 2 ORDER BY 1'),
+    [{ matchtype: 'VEXIQ', seasonid: 203, n: 2 }, { matchtype: 'VRC', seasonid: 204, n: 2 }]);
+
+  // A failed list marks the job failed; the lock is released either way
+  fake.skills[197] = { 'High School': 500, 'Middle School': [] };
+  const failed = await mod.startSeasonSync(pool, { matchType: 'VRC', seasonId: 197 }).done;
+  assert.equal(failed.status, 'failed');
+  const again = mod.startSeasonSync(pool, { matchType: 'VRC', seasonId: 197 });
+  assert.ok(again, 'lock released after a failed job');
+  await again.done;
+});
+
+// ---- queries --------------------------------------------------------------
+test('queries: identity from the latest season, stats from the requested season, unranked last', { skip }, async () => {
+  await newSchema();
+  // 1A: both seasons, renamed this season
+  await insertNew('1A', 'VEXIQ', 196, 5, 150, 'Old Name');
+  await insertNew('1A', 'VEXIQ', 203, 2, 220, 'New Name');
+  // 2B: last season only
+  await insertNew('2B', 'VEXIQ', 196, 1, 190, 'Bravo');
+  // 3C: this season only
+  await insertNew('3C', 'VEXIQ', 203, 1, 240, 'Charlie');
+  // 1A in VRC too, must not leak into VEXIQ
+  await insertNew('1A', 'VRC', 204, 7, 99, 'VRC Name');
+
+  const q = mod.queries;
+  const current = await q.searchTeams(pool, { q: '', matchType: 'VEXIQ', seasonId: 203 });
+  assert.deepEqual(current.map(t => [t.teamNumber, t.teamName, t.rank, t.score, t.seasonId]), [
+    ['3C', 'Charlie', 1, 240, 203],
+    ['1A', 'New Name', 2, 220, 203],
+    ['2B', 'Bravo', null, null, 203],        // known team, no data this season: unranked, last
+  ]);
+
+  const last = await q.searchTeams(pool, { q: 'name', matchType: 'VEXIQ', seasonId: 196 });
+  assert.deepEqual(last.map(t => [t.teamNumber, t.teamName, t.rank]), [['1A', 'New Name', 5]]);
+
+  const team = await q.getTeam(pool, { teamNumber: '1A', matchType: 'VEXIQ', seasonId: 196 });
+  assert.equal(team.teamName, 'New Name');
+  assert.equal(team.score, 150);
+  assert.equal(team.matchType, 'VEXIQ');
+  assert.equal((await q.getTeam(pool, { teamNumber: '3C', matchType: 'VEXIQ', seasonId: 196 })).score, null);
+  assert.equal(await q.getTeam(pool, { teamNumber: 'ZZZ', matchType: 'VEXIQ', seasonId: 203 }), null);
+  assert.equal(await q.getTeam(pool, { teamNumber: '3C', matchType: 'VRC', seasonId: 204 }), null);
+
+  const several = await q.getTeams(pool, { teamNumbers: ['1A', '2B'], matchType: 'VEXIQ', seasonId: 196 });
+  assert.deepEqual(several.map(t => [t.teamNumber, t.rank]), [['2B', 1], ['1A', 5]]);
+
+  assert.deepEqual(
+    (await q.getSkillsBatch(pool, { teamNumbers: ['1A', '2B', '3C'], matchType: 'VEXIQ', seasonId: 203 }))
+      .sort((a, b) => a.teamNumber.localeCompare(b.teamNumber)),
+    [{ teamNumber: '1A', highestDriverSkills: 110, rank: 2 }, { teamNumber: '3C', highestDriverSkills: 120, rank: 1 }]);
+
+  const ranks = await q.getRankMap(pool, { teamNumbers: ['1A', '2B'], matchType: 'VEXIQ', seasonId: 196 });
+  assert.deepEqual([...ranks.entries()].sort(), [['1A', 5], ['2B', 1]]);
+
+  const event = await q.getEventSkills(pool, { teamNumbers: ['1A', '2B', '3C'], matchType: 'VEXIQ', seasonId: 196 });
+  assert.deepEqual(event.map(r => r.teamnumber), ['2B', '1A']);
+
+  assert.equal(await q.latestMatchTypeOf(pool, '3C'), 'VEXIQ');
+  assert.equal(await q.latestMatchTypeOf(pool, 'nope'), null);
+
+  await insertNew('U1', 'VEXIQ', 0, 1, 10);
+  const seasons = await q.listSeasonsWithData(pool, 'VEXIQ');
+  assert.deepEqual(seasons.map(s => [s.seasonId, s.teams]), [[203, 2], [196, 2]]);
+  assert.ok(seasons[0].lastUpdated instanceof Date);
+});
