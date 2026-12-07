@@ -78,8 +78,8 @@ does not yet include `seasonid`:
 5. `SET NOT NULL`, drop the old PK, add the new PK and index.
 
 If no current season is known for a program, the migration aborts (rollback)
-and logs; the server keeps running on the old schema. A fresh backup is taken
-by hand before deploying (see Rollout).
+and logs; the server keeps running on the old schema. Rollback uses the
+backup taken on 2026-12-07 (see Rollout).
 
 ## Sync service
 
@@ -206,17 +206,21 @@ Card on the admin home. Layout:
 
 ## Rollout
 
-1. Backup right before deploy:
-   `CREATE TABLE skills_standings_backup_<date> AS SELECT * FROM skills_standings;`
+1. No new backup: `skills_standings_backup_20261207` (taken 2026-12-07,
+   before PR #75) is the rollback copy.
 2. Merge the PR, then deploy manually (`railway redeploy --from-source`;
    auto-deploy is off for this service).
 3. Check startup logs for the migration result; check current-season counts are
    unchanged (VRC ≈ 4.1k, VEXIQ ≈ 5.7k).
-4. Admin page → load VEX IQ 2025-26 (196) and VRC 2025-26 (197).
+4. Admin page → re-sync the current seasons, then load VEX IQ 2025-26 (196)
+   and VRC 2025-26 (197).
 5. Verify per the testing list.
 
 **Rollback:** the migration is forward-only. Revert the PR, redeploy, then
-restore the table from the backup (drop the new table, rename the backup).
+restore the table from `skills_standings_backup_20261207` (drop the new table,
+copy the backup back). That copy predates PR #75, so it still has last
+season's numbers on teams without results this season; the next daily refresh
+clears those. Everything newer can be re-fetched from the VEX API.
 
 ## Open questions
 
