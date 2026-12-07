@@ -9,26 +9,17 @@ import type { TeamEvent } from '@/types/skills';
 import { EventsSkeleton } from './EventsSkeleton';
 import { EventsError } from './EventsError';
 import { AwardsBadge } from './AwardsBadge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useMultipleTeamAwards } from '@/hooks/useAwards';
-
-interface Season {
-  id: number;
-  name: string;
-  start: string;
-  end: string;
-}
 
 interface EventsSectionProps {
   teamNumber: string;
   events: TeamEvent[];
   isLoading: boolean;
   error: Error | null;
-  onSeasonChange: (seasonId: string) => void;
+  // Season selected on the team page (its dropdown drives this list)
   currentSeasonId: string | null;
   matchType?: string;
-  seasons?: Season[];
-  isSeasonsLoading?: boolean;
+  seasonLabel?: string;
 }
 
 export function EventsSection({
@@ -36,11 +27,9 @@ export function EventsSection({
   events,
   isLoading,
   error,
-  onSeasonChange,
   currentSeasonId,
   matchType = 'VRC',
-  seasons = [],
-  isSeasonsLoading = false
+  seasonLabel,
 }: EventsSectionProps) {
   const router = useRouter();
   const [resolvingEventId, setResolvingEventId] = useState<number | null>(null);
@@ -95,6 +84,9 @@ export function EventsSection({
       }
     }
 
+    // Event pages show world skills from the event's own season
+    const eventSeasonId = String(event.season?.id ?? currentSeasonId ?? '');
+
     if (!event.upcoming) {
       // Past event → match detail page
       const params = new URLSearchParams({
@@ -105,6 +97,7 @@ export function EventsSection({
         end: event.end
       });
       if (divisionName) params.append('divisionName', divisionName);
+      if (eventSeasonId) params.append('season', eventSeasonId);
       router.push(`/team/${teamNumber}/event/${event.id}?${params.toString()}`);
     } else {
       // Future event → rankings page
@@ -113,14 +106,17 @@ export function EventsSection({
         `${divisionName ? ` — ${divisionName}` : ''}?`
       );
       if (confirmed) {
+        const teamParams = new URLSearchParams({ matchType });
+        if (eventSeasonId) teamParams.set('season', eventSeasonId);
         const params = new URLSearchParams({
           matchType,
           eventName: event.name,
-          returnUrl: `/team/${teamNumber}`,
+          returnUrl: `/team/${teamNumber}?${teamParams.toString()}`,
           highlightTeam: teamNumber,
         });
         if (divisionId) params.append('divisionId', divisionId);
         if (divisionName) params.append('divisionName', divisionName);
+        if (eventSeasonId) params.append('season', eventSeasonId);
         router.push(`/event-rankings/${event.id}?${params.toString()}`);
       }
     }
@@ -144,24 +140,8 @@ export function EventsSection({
         <h2 className="text-2xl font-bold text-gray-900 flex items-center space-x-2">
           <Calendar className="w-6 h-6" />
           <span>Season Events</span>
+          {seasonLabel && <span className="text-lg font-medium text-gray-500">· {seasonLabel}</span>}
         </h2>
-
-        <Select
-          value={currentSeasonId || undefined}
-          onValueChange={onSeasonChange}
-          disabled={isSeasonsLoading}
-        >
-          <SelectTrigger className="w-[280px]">
-            <SelectValue placeholder="Select a season" />
-          </SelectTrigger>
-          <SelectContent>
-            {seasons?.map((season) => (
-              <SelectItem key={season.id} value={season.id.toString()}>
-                {season.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

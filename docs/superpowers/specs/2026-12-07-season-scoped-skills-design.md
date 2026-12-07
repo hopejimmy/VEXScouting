@@ -1,7 +1,7 @@
 # Season-Scoped Skills Standings — Design
 
 **Date:** 2026-12-07
-**Status:** Draft — awaiting review
+**Status:** Approved 2026-12-07; implemented (see "Implementation notes" at the end)
 **Scope:** VRC and VEXIQ. VEXU rows are kept but not exposed in the new pickers.
 
 ## Problem
@@ -221,3 +221,29 @@ restore the table from the backup (drop the new table, rename the backup).
 ## Open questions
 
 None at the time of writing.
+
+## Implementation notes
+
+Differences from the design above, decided while building it:
+
+- **Prune guard:** a season sync also skips the prune when any grade list
+  comes back empty (not only when one fails), so an API glitch returning `[]`
+  cannot delete a season.
+- **Sync checks the program:** `POST /api/admin/skills/sync` verifies the season
+  belongs to the program (the skills endpoint would happily return an IQ season
+  for "VRC"). Seasons that have not started yet are not listed.
+- **Migration failure:** logged loudly, server keeps running (skills endpoints
+  fail until a restart succeeds), and the next start retries. Exiting would take
+  the whole API down, not just skills.
+- **Team page:** the season dropdown moved from the Events section to the team
+  header, since it now drives rank, skills and events. The choice is written to
+  `?season=`.
+- **Favorites / compare default program:** VEX IQ, unless every saved team is
+  VRC. Saved VEXU teams are not shown (no VEXU in the pickers).
+- **Requests without a program** (`/api/search`, `/api/teams` from clients built
+  before this change) return every program with its current season, so old
+  browser tabs keep working during the deploy.
+- **Tests:** `src/api/services/skillsSeason.test.js` runs against a real
+  Postgres when `TEST_DATABASE_URL` is set (`npm test`; skipped otherwise). An
+  end-to-end run of the full server on Postgres 16 with old-shape data and a
+  fake VEX API, plus a browser walk-through, were done for the PR.
