@@ -43,6 +43,11 @@ export async function runSkillsRefresh(pool) {
 
   console.log(`[skills-refresh] Season IDs resolved — VRC: ${vrcSeasonId}, VEXIQ: ${vexiqSeasonId}`);
 
+  // Use the DB clock (not the app clock) so it compares cleanly with the
+  // lastUpdated = CURRENT_TIMESTAMP values the upserts below write.
+  const { rows: [{ now: refreshStartedAt }] } = await pool.query('SELECT now() AS now');
+  const failedMatchTypes = new Set();
+
   // Step 2: Process each dataset
   for (const dataset of DATASETS) {
     const seasonId = dataset.programId === 1 ? vrcSeasonId : vexiqSeasonId;
@@ -51,6 +56,7 @@ export async function runSkillsRefresh(pool) {
       console.error(`[skills-refresh] ${dataset.label}: SKIPPED — no season ID available`);
       results[dataset.label] = { records: 0, status: 'skipped' };
       failures++;
+      failedMatchTypes.add(dataset.matchType);
       continue;
     }
 
@@ -62,12 +68,24 @@ export async function runSkillsRefresh(pool) {
       if (result.retried) retries++;
     } else {
       failures++;
+      failedMatchTypes.add(dataset.matchType);
     }
 
     // Wait 1.5s between datasets to avoid hammering the server
     if (DATASETS.indexOf(dataset) < DATASETS.length - 1) {
       await sleep(1500);
     }
+  }
+
+  // Step 3: Clear stats of teams that are not on the current season's list.
+  // The table is keyed by (teamNumber, matchType) with no season, so a team that
+  // had scores last season but none yet this season would otherwise keep showing
+  // last season's rank and scores. Only done for a program whose datasets all
+  // succeeded, so a failed fetch never blanks good data.
+  const clearedStale = {};
+  for (const matchType of new Set(DATASETS.map(d => d.matchType))) {
+    if (failedMatchTypes.has(matchType)) continue;
+    clearedStale[matchType] = await clearStaleStandings(pool, matchType, refreshStartedAt);
   }
 
   const duration = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -80,6 +98,7 @@ export async function runSkillsRefresh(pool) {
     totalRecords,
     failures,
     retries,
+    clearedStale,
   };
 
   console.log(`[skills-refresh] Completed in ${duration}s — ${totalRecords} total records, ${retries} retries, ${failures} failures`);
@@ -109,12 +128,14 @@ async function fetchAndUpsertDataset(pool, seasonId, dataset) {
     return { records: 0, status: 'failed', retried };
   }
 
-  // Upsert into database
+  // Upsert into database. A transaction needs one dedicated client: BEGIN and
+  // COMMIT sent through pool.query() can land on different connections.
+  const client = await pool.connect();
   try {
-    await pool.query('BEGIN');
+    await client.query('BEGIN');
 
     for (const record of data) {
-      await pool.query(`
+      await client.query(`
         INSERT INTO skills_standings (
           teamNumber, teamName, organization, eventRegion, countryRegion,
           rank, score, autonomousSkills, driverSkills,
@@ -148,13 +169,47 @@ async function fetchAndUpsertDataset(pool, seasonId, dataset) {
       ]);
     }
 
-    await pool.query('COMMIT');
+    await client.query('COMMIT');
     console.log(`[skills-refresh] ${dataset.label}: ${data.length} records updated`);
     return { records: data.length, status: 'success', retried };
   } catch (err) {
-    await pool.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {});
     console.error(`[skills-refresh] ${dataset.label}: DB error — ${err.message}`);
     return { records: 0, status: 'failed', retried };
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Null out rank and skills scores for every team of this matchType that the
+ * refresh did not touch, i.e. teams with no entry on the current season's
+ * skills standings. The row itself is kept: the team page reads the team's
+ * name and organization from it.
+ */
+async function clearStaleStandings(pool, matchType, refreshStartedAt) {
+  try {
+    const result = await pool.query(`
+      UPDATE skills_standings SET
+        rank = NULL,
+        score = NULL,
+        autonomousSkills = NULL,
+        driverSkills = NULL,
+        highestAutonomousSkills = NULL,
+        highestDriverSkills = NULL,
+        highestAutonomousTimestamp = NULL,
+        highestDriverTimestamp = NULL,
+        highestAutonomousStopTime = NULL,
+        highestDriverStopTime = NULL
+      WHERE matchType = $1
+        AND (lastUpdated IS NULL OR lastUpdated < $2)
+        AND (rank IS NOT NULL OR score IS NOT NULL)
+    `, [matchType, refreshStartedAt]);
+    console.log(`[skills-refresh] ${matchType}: cleared stale stats for ${result.rowCount} teams not on the current season list`);
+    return result.rowCount;
+  } catch (err) {
+    console.error(`[skills-refresh] ${matchType}: failed to clear stale stats — ${err.message}`);
+    return 0;
   }
 }
 

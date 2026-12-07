@@ -228,7 +228,7 @@ export default function TeamDetailPage() {
               <div className="flex flex-col items-end space-y-2">
                 <div className="flex items-center space-x-4">
                   <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200 text-lg px-4 py-2">
-                    Rank #{team.rank}
+                    {team.rank != null ? `Rank #${team.rank}` : 'Unranked'}
                   </Badge>
                   <Badge className={getMatchTypeBadgeColor(team.matchType)} variant="outline">
                     {team.matchType}

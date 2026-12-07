@@ -271,7 +271,7 @@ function CompareTeamCard({
           </div>
           <div className="flex items-center space-x-2">
             <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-              #{team.rank}
+              {team.rank != null ? `#${team.rank}` : 'Unranked'}
             </Badge>
             {/* Action buttons */}
             <div className="flex space-x-1">
@@ -321,11 +321,11 @@ function CompareTeamCard({
           
           <div className="grid grid-cols-2 gap-3 pt-3 border-t border-gray-100">
             <div className="text-center">
-              <div className="text-lg font-bold text-blue-600">{team.autonomousSkills}</div>
+              <div className="text-lg font-bold text-blue-600">{team.autonomousSkills ?? '—'}</div>
               <div className="text-xs text-gray-500">Autonomous</div>
             </div>
             <div className="text-center">
-              <div className="text-lg font-bold text-purple-600">{team.driverSkills}</div>
+              <div className="text-lg font-bold text-purple-600">{team.driverSkills ?? '—'}</div>
               <div className="text-xs text-gray-500">Driver</div>
             </div>
           </div>
@@ -360,7 +360,7 @@ function ComparisonTable({ teams, getMatchTypeBadgeColor }: { teams: Team[]; get
             {teams.map((team) => (
               <td key={team.teamNumber} className="px-4 py-2 text-center">
                 <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-                  #{team.rank}
+                  {team.rank != null ? `#${team.rank}` : 'Unranked'}
                 </Badge>
               </td>
             ))}
@@ -369,7 +369,7 @@ function ComparisonTable({ teams, getMatchTypeBadgeColor }: { teams: Team[]; get
             <td className="px-4 py-2 text-sm font-medium text-gray-500">Autonomous Skills</td>
             {teams.map((team) => (
               <td key={team.teamNumber} className="px-4 py-2 text-center font-medium text-blue-600">
-                {team.autonomousSkills}
+                {team.autonomousSkills ?? '—'}
               </td>
             ))}
           </tr>
@@ -377,7 +377,7 @@ function ComparisonTable({ teams, getMatchTypeBadgeColor }: { teams: Team[]; get
             <td className="px-4 py-2 text-sm font-medium text-gray-500">Driver Skills</td>
             {teams.map((team) => (
               <td key={team.teamNumber} className="px-4 py-2 text-center font-medium text-purple-600">
-                {team.driverSkills}
+                {team.driverSkills ?? '—'}
               </td>
             ))}
           </tr>
@@ -385,7 +385,7 @@ function ComparisonTable({ teams, getMatchTypeBadgeColor }: { teams: Team[]; get
             <td className="px-4 py-2 text-sm font-medium text-gray-500">Total Score</td>
             {teams.map((team) => (
               <td key={team.teamNumber} className="px-4 py-2 text-center font-medium text-green-600">
-                {team.score}
+                {team.score ?? '—'}
               </td>
             ))}
           </tr>

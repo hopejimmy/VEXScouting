@@ -288,7 +288,7 @@ function FavoriteTeamCard({
           </div>
           <div className="flex items-center space-x-2">
             <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-              #{team.rank}
+              {team.rank != null ? `#${team.rank}` : 'Unranked'}
             </Badge>
             {/* Action buttons */}
             <div className="flex space-x-1">
@@ -332,11 +332,11 @@ function FavoriteTeamCard({
 
           <div className="grid grid-cols-2 gap-3 pt-3 border-t border-gray-100">
             <div className="text-center">
-              <div className="text-lg font-bold text-blue-600">{team.autonomousSkills}</div>
+              <div className="text-lg font-bold text-blue-600">{team.autonomousSkills ?? '—'}</div>
               <div className="text-xs text-gray-500">Autonomous</div>
             </div>
             <div className="text-center">
-              <div className="text-lg font-bold text-purple-600">{team.driverSkills}</div>
+              <div className="text-lg font-bold text-purple-600">{team.driverSkills ?? '—'}</div>
               <div className="text-xs text-gray-500">Driver</div>
             </div>
           </div>
