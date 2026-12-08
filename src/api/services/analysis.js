@@ -1,9 +1,13 @@
-import fetch from 'node-fetch';
+import { re } from './reClient.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
 import { ROBOTEVENTS_API_BASE as ROBOTEVENTS_BASE_URL } from '../config/robotevents.js';
 
 const math = create(all);
+
+// VEX API calls go through the shared quota queue at background priority, so
+// an analysis run never takes the quota that page views need.
+const fetch = (url, init) => re.fetch(url, init, { priority: 'background' });
 
 /**
  * Helper to delay execution

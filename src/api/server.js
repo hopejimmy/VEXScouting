@@ -6,7 +6,6 @@ import multer from 'multer';
 import csv from 'csv-parser';
 import fs from 'fs';
 import path from 'path';
-import fetch from 'node-fetch';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -16,11 +15,13 @@ import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2 } from './
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimiter.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
-import { ROBOTEVENTS_API_BASE, readRobotEventsJson } from './config/robotevents.js';
+import { ROBOTEVENTS_API_BASE } from './config/robotevents.js';
 import cron from 'node-cron';
 import { startDailyRefresh, startSeasonSync, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
+import { re, ReError } from './services/reClient.js';
+import { reData } from './services/reData.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -110,17 +111,20 @@ app.use('/api', publicLimiter);
 app.use('/api/auth', authLimiter);
 app.use('/api/admin', adminLimiter);
 
-// --- SAFE REQUEST LOGGER ---
+// --- REQUEST LOGGER ---
+// Development logs every request. Production logs only failed (5xx) or slow
+// requests: logging every request ran into Railway's log rate limit under
+// load. Request bodies are never logged (they include login passwords).
+const LOG_ALL_REQUESTS = process.env.NODE_ENV !== 'production' || process.env.LOG_REQUESTS === '1';
 app.use((req, res, next) => {
-  console.log(`📥 [${req.method}] ${req.url}`);
-  if (req.method !== 'GET' && req.body) {
-    try {
-      const bodyStr = JSON.stringify(req.body);
-      console.log('   Body:', bodyStr.substring(0, 200) + (bodyStr.length > 200 ? '...' : ''));
-    } catch (e) {
-      console.log('   Body: [Could not stringify]');
+  const started = Date.now();
+  if (LOG_ALL_REQUESTS) console.log(`📥 [${req.method}] ${req.url}`);
+  res.on('finish', () => {
+    const ms = Date.now() - started;
+    if (!LOG_ALL_REQUESTS && (res.statusCode >= 500 || ms > 3000)) {
+      console.log(`📥 [${req.method}] ${req.url} → ${res.statusCode} in ${ms}ms`);
     }
-  }
+  });
   next();
 });
 // ---------------------------
@@ -298,9 +302,6 @@ async function resolveSkillsSeason(matchType, season) {
   return 0;
 }
 
-// Event ID -> season ID. An event's season never changes.
-const eventSeasonCache = new Map();
-
 /**
  * Season to read skills for on an event page: the `season` query value when
  * given, else the event's season from the VEX API, else the program's current
@@ -308,52 +309,47 @@ const eventSeasonCache = new Map();
  */
 async function resolveEventSkillsSeason(eventId, matchType, season) {
   if (season !== undefined && season !== '') return resolveSkillsSeason(matchType, season);
-  if (eventSeasonCache.has(eventId)) return eventSeasonCache.get(eventId);
   try {
-    const response = await fetch(`${ROBOTEVENTS_API_BASE}/events/${encodeURIComponent(eventId)}`, {
-      headers: { 'Authorization': `Bearer ${process.env.ROBOTEVENTS_API_TOKEN}`, 'Accept': 'application/json' },
-    });
-    if (response.ok) {
-      const event = await readRobotEventsJson(response, `event ${eventId}`);
-      if (event?.season?.id) {
-        eventSeasonCache.set(eventId, event.season.id);
-        return event.season.id;
-      }
-    }
+    const event = await reData.event(eventId);
+    if (event?.season?.id) return event.season.id;
   } catch (err) {
     console.warn(`Could not read the season of event ${eventId}: ${err.message}`);
   }
   return resolveSkillsSeason(matchType);
 }
 
-// Program -> { at, seasons }: VEX season list, cached for 6 hours.
-const programSeasonsCache = new Map();
-const PROGRAM_SEASONS_TTL_MS = 6 * 60 * 60 * 1000;
-
 /**
- * All seasons of a program from the VEX API, most recent first:
+ * All seasons of a program from the VEX API (cached a day), most recent first:
  * [{ id, name, start, end }]. Throws if the API cannot be reached.
  */
 async function fetchProgramSeasons(matchType) {
-  const programId = PROGRAM_IDS[matchType] || 1;
-  const cached = programSeasonsCache.get(programId);
-  if (cached && Date.now() - cached.at < PROGRAM_SEASONS_TTL_MS) return cached.seasons;
+  return reData.programSeasons(matchType);
+}
 
-  const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-  if (!apiToken) throw new Error('RobotEvents API token not configured');
-
-  const response = await fetch(`${ROBOTEVENTS_API_BASE}/seasons?program[]=${programId}&per_page=50`, {
-    headers: { 'Authorization': `Bearer ${apiToken}`, 'Accept': 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`RobotEvents API error: ${response.status} fetching seasons`);
+/**
+ * Answer a failed VEX API read: 503 when the API is over quota (and no cached
+ * copy exists), 404 when it does not know the thing, else `status`.
+ */
+function sendVexError(res, err, message, status = 500) {
+  if (err instanceof ReError && err.status === 503) {
+    return res.status(503).json({ error: 'VEX event data is busy right now. Please try again in a moment.' });
   }
-  const data = await readRobotEventsJson(response, 'seasons');
-  const seasons = data.data
-    .map(season => ({ id: season.id, name: season.name, start: season.start, end: season.end }))
-    .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime());
-  programSeasonsCache.set(programId, { at: Date.now(), seasons });
-  return seasons;
+  if (err instanceof ReError && err.status === 404) {
+    return res.status(404).json({ error: `${message}: not found on the VEX events site` });
+  }
+  console.error(`${message}:`, err);
+  return res.status(status).json({ error: message, details: err.message });
+}
+
+/** A list from the VEX API, or [] if it fails for any reason except quota. */
+async function listOrEmpty(promise, what) {
+  try {
+    return await promise;
+  } catch (err) {
+    if (err instanceof ReError && err.status === 503) throw err;
+    console.warn(`${what} unavailable: ${err.message}`);
+    return [];
+  }
 }
 
 /**
@@ -630,6 +626,10 @@ async function initializeDatabase() {
     // Skills standings per season (one-time migration from the season-less table)
     await migrateSkillsStandings();
 
+    // Cache of VEX API answers (services/reClient.js)
+    re.attachPool(pool);
+    await re.ensureSchema();
+
     // Performance indexes for high-traffic endpoints
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamNumber_lower ON skills_standings (LOWER(teamNumber))`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamName_lower ON skills_standings (LOWER(teamName))`);
@@ -747,6 +747,16 @@ app.post('/api/admin/skills-refresh/trigger', authenticateToken, requireRole('ad
     return res.status(409).json({ error: 'A skills data job is already running', current: jobState.current });
   }
   res.status(202).json({ message: 'Skills refresh started', job: started.job });
+});
+
+// VEX API client: quota queue and cache statistics
+app.get('/api/admin/re-cache/stats', authenticateToken, requireRole('admin'), async (req, res) => {
+  try {
+    res.json({ client: re.stats(), cache: await re.dbStats() });
+  } catch (error) {
+    console.error('Error reading VEX API cache stats:', error);
+    res.status(500).json({ error: 'Error reading VEX API cache stats' });
+  }
 });
 
 // Seasons of a program with how much skills data each has (admin Skills Data page)
@@ -884,7 +894,7 @@ app.post('/api/admin/tracked-teams/import-event', authenticateToken, requireRole
 
     if (isNumericId) {
       // Direct ID lookup
-      const eventRes = await fetch(`${ROBOTEVENTS_API_BASE}/events/${eventSku}`, {
+      const eventRes = await re.fetch(`${ROBOTEVENTS_API_BASE}/events/${eventSku}`, {
         headers: {
           'Authorization': `Bearer ${process.env.ROBOTEVENTS_API_TOKEN}`,
           'Accept': 'application/json'
@@ -903,7 +913,7 @@ app.post('/api/admin/tracked-teams/import-event', authenticateToken, requireRole
     } else {
       // SKU lookup
       const eventParams = new URLSearchParams({ sku: eventSku });
-      const eventRes = await fetch(`${ROBOTEVENTS_API_BASE}/events?${eventParams}`, {
+      const eventRes = await re.fetch(`${ROBOTEVENTS_API_BASE}/events?${eventParams}`, {
         headers: {
           'Authorization': `Bearer ${process.env.ROBOTEVENTS_API_TOKEN}`,
           'Accept': 'application/json'
@@ -926,7 +936,7 @@ app.post('/api/admin/tracked-teams/import-event', authenticateToken, requireRole
     let page = 1;
 
     while (true) {
-      const teamRes = await fetch(`${ROBOTEVENTS_API_BASE}/events/${eventId}/teams?page=${page}&per_page=250`, {
+      const teamRes = await re.fetch(`${ROBOTEVENTS_API_BASE}/events/${eventId}/teams?page=${page}&per_page=250`, {
         headers: {
           'Authorization': `Bearer ${process.env.ROBOTEVENTS_API_TOKEN}`,
           'Accept': 'application/json'
@@ -1066,6 +1076,15 @@ async function startServer() {
         }
       }, { timezone: 'UTC' });
       console.log(`⏰ Skills refresh cron scheduled: ${cronSchedule} (UTC)`);
+
+      // Drop VEX API cache entries that expired more than a week ago
+      cron.schedule('30 4 * * *', async () => {
+        try {
+          console.log(`[re-cache] pruned ${await re.pruneExpired()} expired entries`);
+        } catch (err) {
+          console.warn(`[re-cache] prune failed: ${err.message}`);
+        }
+      }, { timezone: 'UTC' });
     });
 
     // Handle server startup errors
@@ -1503,106 +1522,30 @@ app.get('/api/events/:eventId/teams/:teamNumber/division', async (req, res) => {
     return res.json(divisionCache.get(cacheKey));
   }
 
-  const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-  if (!apiToken) {
-    return res.status(500).json({ error: 'RobotEvents API token not configured' });
-  }
-
   const ids = divisionIds.split(',').map(id => parseInt(id.trim())).filter(Boolean);
   const names = divisionNames ? divisionNames.split(',').map(n => n.trim()) : [];
+  const wanted = teamNumber.toUpperCase();
+  const found = (divId, i) => {
+    const result = { divisionId: divId, divisionName: names[i] || `Division ${divId}` };
+    divisionCache.set(cacheKey, result);
+    return res.json(result);
+  };
 
   try {
+    // Division rankings list exactly the teams of that division (the event
+    // teams endpoint cannot be filtered by division).
     for (let i = 0; i < ids.length; i++) {
-      const divId = ids[i];
-      const divName = names[i] || `Division ${divId}`;
-      let currentPage = 1;
-      let hasMorePages = true;
-
-      while (hasMorePages) {
-        // Use the rankings endpoint (not teams) because RobotEvents provides
-        // division-specific team lists through rankings, not through a teams filter.
-        // The /events/{id}/divisions/{divId}/rankings endpoint returns teams
-        // that competed in that specific division with zero cross-division overlap.
-        const response = await fetch(
-          `${ROBOTEVENTS_API_BASE}/events/${eventId}/divisions/${divId}/rankings?page=${currentPage}&per_page=250`,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiToken}`,
-              'Accept': 'application/json'
-            }
-          }
-        );
-
-        if (!response.ok) {
-          if (response.status === 429) {
-            return res.status(429).json({ error: 'RobotEvents API rate limit exceeded' });
-          }
-          console.warn(`Division ${divId} rankings lookup failed with status ${response.status}, skipping`);
-          break;
-        }
-
-        const data = await response.json();
-        const rankings = data.data || [];
-        // Rankings entries have team info at ranking.team.name (which is the team number)
-        const found = rankings.find(r => r.team.name.toUpperCase() === teamNumber.toUpperCase());
-
-        if (found) {
-          const result = { divisionId: divId, divisionName: divName };
-          divisionCache.set(cacheKey, result);
-          return res.json(result);
-        }
-
-        const meta = data.meta || {};
-        hasMorePages = meta.current_page < meta.last_page;
-        currentPage++;
-      }
+      const rankings = await listOrEmpty(reData.divisionRankings(eventId, ids[i]), `Division ${ids[i]} rankings`);
+      if (rankings.some(r => r.team?.name?.toUpperCase() === wanted)) return found(ids[i], i);
     }
 
-    // Fallback: if rankings didn't resolve the team, try the matches endpoint.
-    // RobotEvents publishes the match schedule before rankings exist (rankings
-    // only appear once matches have been played), so during the early hours of
-    // an event the team is findable in matches alliances but not in rankings.
+    // Fallback: rankings only exist once matches have been played, but the
+    // match schedule is published earlier, so early in an event the team is
+    // findable in match alliances.
     for (let i = 0; i < ids.length; i++) {
-      const divId = ids[i];
-      const divName = names[i] || `Division ${divId}`;
-      let matchPage = 1;
-      let matchHasMore = true;
-
-      while (matchHasMore) {
-        const matchRes = await fetch(
-          `${ROBOTEVENTS_API_BASE}/events/${eventId}/divisions/${divId}/matches?page=${matchPage}&per_page=250`,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiToken}`,
-              'Accept': 'application/json'
-            }
-          }
-        );
-
-        if (!matchRes.ok) {
-          if (matchRes.status === 429) {
-            return res.status(429).json({ error: 'RobotEvents API rate limit exceeded' });
-          }
-          break;
-        }
-
-        const matchData = await matchRes.json();
-        const matches = matchData.data || [];
-        const found = matches.some(m =>
-          (m.alliances || []).some(a =>
-            (a.teams || []).some(t => t.team?.name?.toUpperCase() === teamNumber.toUpperCase())
-          )
-        );
-
-        if (found) {
-          const result = { divisionId: divId, divisionName: divName };
-          divisionCache.set(cacheKey, result);
-          return res.json(result);
-        }
-
-        const matchMeta = matchData.meta || {};
-        matchHasMore = matchMeta.current_page < matchMeta.last_page;
-        matchPage++;
+      const matches = await listOrEmpty(reData.divisionMatches(eventId, ids[i]), `Division ${ids[i]} matches`);
+      if (matches.some(m => m.alliances.some(a => a.teams.some(t => t.team?.name?.toUpperCase() === wanted)))) {
+        return found(ids[i], i);
       }
     }
 
@@ -1613,8 +1556,7 @@ app.get('/api/events/:eventId/teams/:teamNumber/division', async (req, res) => {
     return res.json({ divisionId: null, divisionName: null });
 
   } catch (error) {
-    console.error(`Error resolving division for team ${teamNumber} at event ${eventId}:`, error);
-    return res.status(500).json({ error: 'Failed to resolve team division' });
+    return sendVexError(res, error, 'Failed to resolve team division');
   }
 });
 
@@ -1625,120 +1567,36 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
   const parsedDivisionId = divisionId ? parseInt(divisionId) : null;
 
   try {
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-
-    if (!apiToken) {
-      return res.status(500).json({ error: 'RobotEvents API token not configured' });
+    let eventInfo;
+    try {
+      eventInfo = await reData.event(eventId);
+    } catch (err) {
+      if (err instanceof ReError && err.status === 404) {
+        return res.status(404).json({ error: 'Event not found on RobotEvents' });
+      }
+      throw err;
     }
 
-    // Step 1a: If divisionId is provided, first fetch division rankings to identify
-    // which teams are in that division. RobotEvents does not support filtering the
-    // /events/{id}/teams endpoint by division — all teams are returned regardless.
-    // The /divisions/{id}/rankings endpoint returns only teams in that division.
+    // Step 1a: Teams of the requested division. The event teams endpoint cannot
+    // be filtered by division; division rankings list exactly its teams.
     let divisionTeamNumbers = null;
     if (parsedDivisionId) {
-      divisionTeamNumbers = new Set();
-      let divPage = 1;
-      let divHasMore = true;
-      while (divHasMore) {
-        const divRes = await fetch(
-          `${ROBOTEVENTS_API_BASE}/events/${eventId}/divisions/${parsedDivisionId}/rankings?page=${divPage}&per_page=250`,
-          {
-            headers: {
-              'Authorization': `Bearer ${apiToken}`,
-              'Accept': 'application/json'
-            }
-          }
-        );
-        if (!divRes.ok) break;
-        const divData = await divRes.json();
-        (divData.data || []).forEach(r => divisionTeamNumbers.add(r.team.name.toUpperCase()));
-        const divMeta = divData.meta || {};
-        divHasMore = divMeta.current_page < divMeta.last_page;
-        divPage++;
-      }
-      console.log(`Found ${divisionTeamNumbers.size} teams in division ${parsedDivisionId} for event ${eventId}`);
+      const rankings = await listOrEmpty(reData.divisionRankings(eventId, parsedDivisionId), 'Division rankings');
+      divisionTeamNumbers = new Set(rankings.map(r => r.team?.name?.toUpperCase()).filter(Boolean));
 
-      // Fallback: if the rankings endpoint returned no teams (common before an event
-      // starts — rankings only exist once matches have been played), derive division
-      // membership from the match schedule instead. Match schedules are typically
-      // published before the event runs.
+      // Fallback: rankings only exist once matches have been played; before
+      // that, take division membership from the published match schedule.
       if (divisionTeamNumbers.size === 0) {
-        let matchPage = 1;
-        let matchHasMore = true;
-        while (matchHasMore) {
-          const matchRes = await fetch(
-            `${ROBOTEVENTS_API_BASE}/events/${eventId}/divisions/${parsedDivisionId}/matches?page=${matchPage}&per_page=250`,
-            {
-              headers: {
-                'Authorization': `Bearer ${apiToken}`,
-                'Accept': 'application/json'
-              }
-            }
-          );
-          if (!matchRes.ok) break;
-          const matchData = await matchRes.json();
-          (matchData.data || []).forEach(m => {
-            (m.alliances || []).forEach(a => {
-              (a.teams || []).forEach(t => {
-                if (t.team?.name) divisionTeamNumbers.add(t.team.name.toUpperCase());
-              });
-            });
-          });
-          const matchMeta = matchData.meta || {};
-          matchHasMore = matchMeta.current_page < matchMeta.last_page;
-          matchPage++;
-        }
-        console.log(`Matches-endpoint fallback found ${divisionTeamNumbers.size} teams in division ${parsedDivisionId}`);
+        const matches = await listOrEmpty(reData.divisionMatches(eventId, parsedDivisionId), 'Division matches');
+        matches.forEach(m => m.alliances.forEach(a => a.teams.forEach(t => {
+          if (t.team?.name) divisionTeamNumbers.add(t.team.name.toUpperCase());
+        })));
       }
     }
 
-    // Step 1b: Fetch ALL teams registered for this event (for grade info and team metadata).
-    // If divisionId was provided, we filter this list down to only division teams afterward.
-    let allTeams = [];
-    let eventInfo = null;
-    let currentPage = 1;
-    let hasMorePages = true;
-
-    while (hasMorePages) {
-      const teamsResponse = await fetch(
-        `${ROBOTEVENTS_API_BASE}/events/${eventId}/teams?page=${currentPage}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${apiToken}`,
-            'Accept': 'application/json'
-          }
-        }
-      );
-
-      if (!teamsResponse.ok) {
-        if (teamsResponse.status === 404) {
-          return res.status(404).json({ error: 'Event not found on RobotEvents' });
-        }
-        if (teamsResponse.status === 429) {
-          return res.status(429).json({ error: 'RobotEvents API Rate Limit Exceeded' });
-        }
-        throw new Error(`RobotEvents API error: ${teamsResponse.status} ${teamsResponse.statusText}`);
-      }
-
-      const teamsData = await teamsResponse.json();
-
-      // Store event info from first page
-      if (currentPage === 1) {
-        eventInfo = teamsData.meta?.event;
-      }
-
-      // Add teams from this page
-      const pageTeams = teamsData.data || [];
-      allTeams = allTeams.concat(pageTeams);
-
-      // Check if there are more pages
-      const meta = teamsData.meta || {};
-      hasMorePages = meta.current_page < meta.last_page;
-      currentPage++;
-    }
-
-    console.log(`Fetched ${allTeams.length} teams for event ${eventId} across ${currentPage - 1} page(s)`);
+    // Step 1b: All teams registered for the event (grades and team details);
+    // narrowed to the division below when one was requested.
+    let allTeams = await reData.eventTeams(eventId);
 
     // If filtering by division, narrow allTeams to only those in the division.
     // Note: we gate on `divisionTeamNumbers` (not `.size > 0`). If a division was
@@ -1832,9 +1690,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('Error fetching event rankings:', error);
-    const status = error.message.includes('Rate Limit') ? 429 : 500;
-    res.status(status).json({ error: 'Failed to fetch event rankings', details: error.message });
+    sendVexError(res, error, 'Failed to fetch event rankings');
   }
 });
 
@@ -1843,105 +1699,32 @@ app.get('/api/teams/:teamNumber/events', async (req, res) => {
   try {
     const { teamNumber } = req.params;
     const { season, matchType } = req.query;
+    const currentSeasonId = await getCurrentSeasonId(pool, PROGRAM_IDS[matchType] || 1);
+    const seasonId = parseInt(season, 10) || currentSeasonId || 197;
 
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-
-    // Map matchType to RobotEvents program ID
-    // CRITICAL: Verified from RobotEvents API on 2025-11-10
-    const programMap = {
-      'VRC': '1',      // VEX V5 Robotics Competition
-      'VEXIQ': '41',   // VEX IQ Robotics Competition (NOT 4!)
-      'VEXU': '4'      // VEX U Robotics Competition (NOT 41!)
-    };
-
-    const resolvedProgramId = matchType && programMap[matchType] ? parseInt(programMap[matchType]) : 1;
-    const seasonId = season || await getCurrentSeasonId(pool, resolvedProgramId) || 197;
-
-    // Get program ID from matchType, default to VRC if not provided
-    const programId = matchType && programMap[matchType] ? programMap[matchType] : '1';
-
-    console.log(`Fetching team ${teamNumber} for program: ${matchType || 'VRC'} (ID: ${programId}), season: ${seasonId}`);
-
-    if (!apiToken) {
-      throw new Error('RobotEvents API token not configured');
+    const team = await reData.teamByNumber(teamNumber, matchType);
+    if (!team) {
+      return res.status(404).json({ error: 'Team not found' });
     }
+    const teamEvents = await reData.teamEvents(team.id, seasonId, { isCurrentSeason: seasonId === currentSeasonId });
 
-    // First get the team ID by searching for the team with the correct program
-    const teamResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/teams?number[]=${encodeURIComponent(teamNumber.toUpperCase())}&program[]=${programId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!teamResponse.ok) {
-      const errorData = await teamResponse.json();
-      console.log('Team search response error:', errorData);  // Fixed: use errorData instead of re-reading body
-      throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch team'}`);
-    }
-
-    const teamData = await readRobotEventsJson(teamResponse, 'team lookup');
-    console.log('Team search result:', teamData);  // Debug log
-
-    if (!teamData.data || teamData.data.length === 0) {
-      throw new Error('Team not found');
-    }
-
-    const team = teamData.data[0];
-
-    // Get events for the specified season
-    console.log(`Fetching events for team ${team.id} and season ${seasonId}`);
-
-    const eventsResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/teams/${team.id}/events?season[]=${seasonId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!eventsResponse.ok) {
-      const errorData = await eventsResponse.json();
-      console.log('Events response error:', errorData);
-      throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch events'}`);
-    }
-
-    const eventsData = await readRobotEventsJson(eventsResponse, 'team events');
-    console.log('Events data:', JSON.stringify(eventsData, null, 2));
-
-    // Transform and sort events
-    const events = (eventsData.data || []).map(event => {
-      const startDate = new Date(event.start);
-      const endDate = new Date(event.end);
-      const now = new Date();
-      return {
-        id: event.id,
-        name: event.name,
-        start: event.start,
-        end: event.end,
-        season: event.season,
-        location: {
-          venue: event.location.venue,
-          city: event.location.city,
-          region: event.location.region,
-          country: event.location.country,
-        },
-        divisions: event.divisions.map(d => ({ id: d.id, name: d.name })),
-        level: event.level,
-        upcoming: startDate > now, // Event is upcoming only if it hasn't started yet
-        type: event.event_type,
-      };
-    }).sort((a, b) => new Date(a.start) - new Date(b.start));
+    const now = new Date();
+    const events = teamEvents.map(event => ({
+      id: event.id,
+      name: event.name,
+      start: event.start,
+      end: event.end,
+      season: event.season,
+      location: event.location,
+      divisions: event.divisions,
+      level: event.level,
+      upcoming: new Date(event.start) > now, // upcoming only until it starts
+      type: event.event_type,
+    })).sort((a, b) => new Date(a.start) - new Date(b.start));
 
     res.json(events);
   } catch (error) {
-    console.error('Error fetching team events:', error);
-    res.status(500).json({ error: error.message });
+    sendVexError(res, error, 'Error fetching team events');
   }
 });
 
@@ -1951,81 +1734,18 @@ app.get('/api/teams/:teamNumber/events/:eventId/divisions/:divId/matches', async
   const { matchType } = req.query;
 
   try {
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-    if (!apiToken) {
-      throw new Error('RobotEvents API token not configured');
+    // The whole division's schedule is fetched (and cached) once and shared by
+    // every team looking at this event; this team's matches are picked from it.
+    let divisionMatches;
+    try {
+      divisionMatches = await reData.divisionMatches(eventId, divId);
+    } catch (err) {
+      if (err instanceof ReError && err.status === 404) return res.json([]);
+      throw err;
     }
-
-    // Map matchType to RobotEvents program ID
-    // CRITICAL: Verified from RobotEvents API on 2025-11-10
-    const programMap = {
-      'VRC': '1',
-      'VEXIQ': '41',
-      'VEXU': '4'
-    };
-
-    // Get program ID from matchType, default to VRC if not provided
-    const programId = matchType && programMap[matchType] ? programMap[matchType] : '1';
-
-    console.log(`Fetching matches for team ${teamNumber} at event ${eventId}, division ${divId}`);
-
-    // Step 1: Get Team ID
-    const teamResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/teams?number[]=${encodeURIComponent(teamNumber.toUpperCase())}&program[]=${programId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!teamResponse.ok) {
-      const contentType = teamResponse.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        const errorData = await teamResponse.json();
-        throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch team'}`);
-      } else {
-        const errorText = await teamResponse.text();
-        throw new Error(`RobotEvents API error: Status ${teamResponse.status} - ${errorText.slice(0, 200)}`);
-      }
-    }
-
-    const teamData = await teamResponse.json();
-    if (!teamData.data || teamData.data.length === 0) {
-      throw new Error('Team not found');
-    }
-    const teamId = teamData.data[0].id;
-
-    // Step 2: Fetch matches for the specific division
-    const matchesResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/events/${eventId}/divisions/${divId}/matches?team[]=${teamId}&per_page=250`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!matchesResponse.ok) {
-      // Handle 404 gracefully - return empty list
-      if (matchesResponse.status === 404) {
-        return res.json([]);
-      }
-
-      const contentType = matchesResponse.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        const errorData = await matchesResponse.json();
-        throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch matches'}`);
-      } else {
-        const errorText = await matchesResponse.text();
-        throw new Error(`RobotEvents API error: Status ${matchesResponse.status} - ${errorText.slice(0, 200)}`);
-      }
-    }
-
-    const matchesData = await matchesResponse.json();
-    const matches = matchesData.data || [];
+    const wanted = teamNumber.toUpperCase();
+    const matches = divisionMatches.filter(m =>
+      m.alliances.some(a => a.teams.some(t => t.team?.name?.toUpperCase() === wanted)));
 
     if (matches.length === 0) {
       return res.json([]);
@@ -2066,9 +1786,9 @@ app.get('/api/teams/:teamNumber/events/:eventId/divisions/:divId/matches', async
           score: alliance.score,
           teams: alliance.teams.map(t => ({
             team: {
-              id: t.team.id,
-              name: t.team.name,
-              rank: rankingsMap.get(t.team.name) || null
+              id: t.team?.id,
+              name: t.team?.name,
+              rank: rankingsMap.get(t.team?.name) || null
             },
             sitting: t.sitting
           }))
@@ -2081,91 +1801,51 @@ app.get('/api/teams/:teamNumber/events/:eventId/divisions/:divId/matches', async
     }
 
   } catch (error) {
-    console.error('Error fetching matches:', error);
-    res.status(500).json({ error: error.message });
+    sendVexError(res, error, 'Error fetching matches');
   }
 });
 
-// New endpoint: Get awards for a team at a specific event
+/**
+ * Awards of a team in a season: [{ id, title, qualifications, placement,
+ * eventId, teamId }]. One VEX API call per team and season (cached), instead
+ * of one per event.
+ */
+async function teamSeasonAwards(teamNumber, matchType, seasonId) {
+  const team = await reData.teamByNumber(teamNumber, matchType);
+  if (!team || !seasonId) return [];
+  const currentSeasonId = await getCurrentSeasonId(pool, PROGRAM_IDS[matchType] || 1);
+  const awards = await reData.teamSeasonAwards(team.id, seasonId, { isCurrentSeason: seasonId === currentSeasonId });
+  return awards.map(award => ({
+    id: award.id,
+    title: award.title,
+    qualifications: award.qualifications,
+    placement: award.order || 1, // Some awards don't have placement
+    eventId: award.event?.id,
+    teamId: team.id,
+  }));
+}
+
+// All awards of a team in a season (?season=, default current)
+app.get('/api/teams/:teamNumber/awards', async (req, res) => {
+  try {
+    const matchType = req.query.matchType || 'VRC';
+    const seasonId = parseInt(req.query.season, 10) || await getCurrentSeasonId(pool, PROGRAM_IDS[matchType] || 1);
+    res.json(await teamSeasonAwards(req.params.teamNumber, matchType, seasonId));
+  } catch (error) {
+    sendVexError(res, error, 'Error fetching team awards');
+  }
+});
+
+// Awards of a team at one event (clients from before the season endpoint)
 app.get('/api/teams/:teamNumber/events/:eventId/awards', async (req, res) => {
   try {
     const { teamNumber, eventId } = req.params;
-    const { matchType } = req.query;
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-
-    // Map matchType to RobotEvents program ID
-    // CRITICAL: Verified from RobotEvents API on 2025-11-10
-    const programMap = {
-      'VRC': '1',      // VEX V5 Robotics Competition
-      'VEXIQ': '41',   // VEX IQ Robotics Competition (NOT 4!)
-      'VEXU': '4'      // VEX U Robotics Competition (NOT 41!)
-    };
-
-    // Get program ID from matchType, default to VRC if not provided
-    const programId = matchType && programMap[matchType] ? programMap[matchType] : '1';
-
-    console.log(`Fetching awards for team ${teamNumber} at event ${eventId} for program: ${matchType || 'VRC'} (ID: ${programId})`);
-
-    if (!apiToken) {
-      throw new Error('RobotEvents API token not configured');
-    }
-
-    // First get the team ID by searching for the team with the correct program
-    const teamResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/teams?number[]=${encodeURIComponent(teamNumber.toUpperCase())}&program[]=${programId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!teamResponse.ok) {
-      const errorData = await teamResponse.json();
-      throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch team'}`);
-    }
-
-    const teamData = await teamResponse.json();
-
-    if (!teamData.data || teamData.data.length === 0) {
-      return res.json([]); // Return empty array if team not found
-    }
-
-    const team = teamData.data[0];
-
-    // Get awards for the team at the specific event
-    const awardsResponse = await fetch(
-      `${ROBOTEVENTS_API_BASE}/events/${eventId}/awards?team[]=${team.id}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!awardsResponse.ok) {
-      // If awards endpoint fails, return empty array (some events might not have awards)
-      console.log(`No awards found for team ${teamNumber} at event ${eventId}`);
-      return res.json([]);
-    }
-
-    const awardsData = await awardsResponse.json();
-
-    // Transform awards data
-    const awards = (awardsData.data || []).map(award => ({
-      id: award.id,
-      title: award.title,
-      qualifications: award.qualifications || [],
-      placement: award.order || 1, // Some awards don't have placement
-      eventId: parseInt(eventId),
-      teamId: team.id
-    }));
-
-    res.json(awards);
+    const matchType = req.query.matchType || 'VRC';
+    const event = await reData.event(eventId);
+    const awards = await teamSeasonAwards(teamNumber, matchType, event?.season?.id);
+    res.json(awards.filter(award => award.eventId === Number(eventId)));
   } catch (error) {
-    console.error('Error fetching team awards:', error);
+    console.error('Error fetching team awards:', error.message);
     // Return empty array instead of error to avoid breaking UI
     res.json([]);
   }
@@ -2207,89 +1887,20 @@ app.get('/api/skills/seasons', async (req, res) => {
 // Query param: matchType (VRC, VEXIQ, VEXU) - defaults to VRC for backward compatibility
 app.get('/api/seasons', async (req, res) => {
   try {
-    const { matchType } = req.query;
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-
-    if (!apiToken) {
-      throw new Error('RobotEvents API token not configured');
-    }
-
-    // Map matchType to RobotEvents program ID
-    // CRITICAL: Verified from RobotEvents API on 2025-11-10
-    const programMap = {
-      'VRC': '1',      // VEX V5 Robotics Competition
-      'VEXIQ': '41',   // VEX IQ Robotics Competition (NOT 4!)
-      'VEXU': '4'      // VEX U Robotics Competition (NOT 41!)
-    };
-
-    // Default to VRC if no matchType specified (backward compatibility)
-    const programId = matchType && programMap[matchType] ? programMap[matchType] : '1';
-
-    console.log(`Fetching seasons for program: ${matchType || 'VRC'} (ID: ${programId})`);
-
-    const response = await fetch(
-      `${ROBOTEVENTS_API_BASE}/seasons?program[]=${programId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch seasons'}`);
-    }
-
-    const data = await readRobotEventsJson(response, 'seasons');
-
-    // Transform and sort seasons (most recent first)
-    // The first season in the array will be the CURRENT season for that program
-    const seasons = data.data
-      .map(season => ({
-        id: season.id,
-        name: season.name,
-        start: season.start,
-        end: season.end
-      }))
-      .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime());
-
-    res.json(seasons);
+    // Most recent first; defaults to VRC (backward compatibility)
+    res.json(await fetchProgramSeasons(req.query.matchType || 'VRC'));
   } catch (error) {
-    console.error('Error fetching seasons:', error);
-    res.status(500).json({ error: error.message });
+    sendVexError(res, error, 'Error fetching seasons');
   }
 });
 
 // Get available programs/match types
 app.get('/api/programs', async (req, res) => {
   try {
-    const apiToken = process.env.ROBOTEVENTS_API_TOKEN;
-
-    if (!apiToken) {
-      throw new Error('RobotEvents API token not configured');
-    }
-
-    const response = await fetch(
-      `${ROBOTEVENTS_API_BASE}/programs`,
-      {
-        headers: {
-          'Authorization': `Bearer ${apiToken}`,
-          'Accept': 'application/json'
-        }
-      }
-    );
-
-    if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(`RobotEvents API error: ${errorData.message || 'Failed to fetch programs'}`);
-    }
-
-    const data = await readRobotEventsJson(response, 'programs');
+    const programs = await reData.programs();
 
     // Filter for VEX programs and transform
-    const vexPrograms = data.data
+    const vexPrograms = programs
       .filter(program => program.name.includes('VEX'))
       .map(program => ({
         id: program.id,

@@ -47,30 +47,30 @@ export function useTeamAwards(
   });
 }
 
+/**
+ * Awards of a team at each of the given events, as { eventId: Award[] }.
+ * One request for the whole season (the backend caches it), instead of one
+ * per event.
+ */
 export function useMultipleTeamAwards(
-  teamNumber: string, 
-  eventIds: number[], 
-  matchType?: string
+  teamNumber: string,
+  eventIds: number[],
+  matchType?: string,
+  seasonId?: string | number | null
 ) {
   return useQuery({
-    queryKey: ['team-awards-multiple', teamNumber, eventIds, matchType],
+    queryKey: ['team-awards-season', teamNumber, matchType, seasonId ?? null, eventIds],
     queryFn: async () => {
-      const promises = eventIds.map(eventId => 
-        fetchTeamAwards(teamNumber, eventId, matchType)
-      );
-      const results = await Promise.allSettled(promises);
-      
-      // Map results to event IDs, filtering out failed requests
+      const params = new URLSearchParams({ matchType: matchType! });
+      if (seasonId) params.append('season', String(seasonId));
+      const response = await fetch(`${API_BASE}/api/teams/${encodeURIComponent(teamNumber)}/awards?${params.toString()}`);
+      const awards: Award[] = response.ok ? await response.json() : [];
+
       const awardsMap: Record<number, Award[]> = {};
-      results.forEach((result, index) => {
-        const eventId = eventIds[index];
-        if (result.status === 'fulfilled') {
-          awardsMap[eventId] = result.value;
-        } else {
-          awardsMap[eventId] = [];
-        }
+      eventIds.forEach(eventId => { awardsMap[eventId] = []; });
+      awards.forEach(award => {
+        if (awardsMap[award.eventId]) awardsMap[award.eventId].push(award);
       });
-      
       return awardsMap;
     },
     // CRITICAL: Only fetch when we have all required data including matchType
@@ -80,4 +80,4 @@ export function useMultipleTeamAwards(
     retry: 1,
     refetchOnWindowFocus: false,
   });
-} 
+}

@@ -1,0 +1,154 @@
+// VEX API data the pages need, read through the shared cached client.
+//
+// How long each kind of answer is kept follows from whether it can still
+// change: a finished event's matches, rankings, teams and details never change
+// again and are kept for good (in Postgres); a live event's matches are only
+// kept for a minute.
+import { re as defaultClient, FOREVER, MINUTE, HOUR, DAY } from './reClient.js';
+
+export const PROGRAM_IDS = { VRC: 1, VEXIQ: 41, VEXU: 4 };
+
+// An event counts as finished (results final) this long after it ends.
+const FINAL_AFTER_END = 3 * DAY;
+
+/** 'finished' | 'live' | 'upcoming' for an event { start, end }. */
+export function eventPhase(event, now = Date.now()) {
+  const start = Date.parse(event?.start) || 0;
+  const end = Date.parse(event?.end) || start;
+  if (now > end + FINAL_AFTER_END) return 'finished';
+  if (now >= start - DAY) return 'live';
+  return 'upcoming';
+}
+
+const ttlByPhase = (finished, live, upcoming) => (event) => {
+  const phase = eventPhase(event);
+  return phase === 'finished' ? finished : phase === 'live' ? live : upcoming;
+};
+const EVENT_TTL = ttlByPhase(FOREVER, HOUR, HOUR);
+const RESULTS_TTL = ttlByPhase(FOREVER, MINUTE, 10 * MINUTE);   // matches, rankings
+const EVENT_TEAMS_TTL = ttlByPhase(FOREVER, 5 * MINUTE, 30 * MINUTE);
+
+function slimEvent(e) {
+  if (!e) return null;
+  return {
+    id: e.id, sku: e.sku, name: e.name, start: e.start, end: e.end,
+    season: e.season ? { id: e.season.id, name: e.season.name } : null,
+    program: e.program ? { id: e.program.id, code: e.program.code } : null,
+    location: e.location ? { venue: e.location.venue, city: e.location.city, region: e.location.region, country: e.location.country } : {},
+    divisions: (e.divisions || []).map(d => ({ id: d.id, name: d.name })),
+    level: e.level, event_type: e.event_type,
+  };
+}
+
+function slimMatch(m) {
+  return {
+    id: m.id, name: m.name, round: m.round, instance: m.instance, matchnum: m.matchnum,
+    scheduled: m.scheduled, started: m.started, field: m.field, scored: m.scored,
+    alliances: (m.alliances || []).map(a => ({
+      color: a.color, score: a.score,
+      teams: (a.teams || []).map(t => ({ team: t.team ? { id: t.team.id, name: t.team.name } : null, sitting: t.sitting })),
+    })),
+  };
+}
+
+const slimRanking = (r) => ({
+  rank: r.rank, team: r.team ? { id: r.team.id, name: r.team.name } : null,
+  wins: r.wins, losses: r.losses, ties: r.ties, wp: r.wp, ap: r.ap, sp: r.sp,
+  high_score: r.high_score, average_points: r.average_points, total_points: r.total_points,
+});
+
+const slimEventTeam = (t) => ({
+  id: t.id, number: t.number, team_name: t.team_name, organization: t.organization, grade: t.grade,
+});
+
+const slimAward = (a) => ({
+  id: a.id, title: a.title, qualifications: a.qualifications || [], order: a.order,
+  event: a.event ? { id: a.event.id, name: a.event.name } : null,
+});
+
+export function createReData(client = defaultClient) {
+  /** RobotEvents team { id, number } for a team number, or null if unknown. */
+  function teamByNumber(teamNumber, matchType) {
+    const programId = PROGRAM_IDS[matchType] || 1;
+    const number = String(teamNumber).toUpperCase();
+    return client.get(`/teams?number[]=${encodeURIComponent(number)}&program[]=${programId}`, {
+      transform: (d) => (d.data?.[0] ? { id: d.data[0].id, number: d.data[0].number } : null),
+      // A team number keeps its ID; unknown numbers may be registered later.
+      ttl: (team) => (team ? 30 * DAY : HOUR),
+    });
+  }
+
+  function event(eventId) {
+    return client.get(`/events/${encodeURIComponent(eventId)}`, { transform: slimEvent, ttl: EVENT_TTL });
+  }
+
+  /** Events of a team in a season, sorted by start. Also caches each event. */
+  async function teamEvents(teamId, seasonId, { isCurrentSeason }) {
+    const events = await client.get(`/teams/${teamId}/events?season[]=${seasonId}`, {
+      all: true,
+      transform: (items) => items.map(slimEvent),
+      ttl: isCurrentSeason ? 10 * MINUTE : 7 * DAY,
+    });
+    await Promise.all(events.map(e => client.prime(`/events/${e.id}`, e, EVENT_TTL(e))));
+    return events;
+  }
+
+  async function divisionMatches(eventId, divisionId) {
+    const ev = await event(eventId);
+    return client.get(`/events/${encodeURIComponent(eventId)}/divisions/${encodeURIComponent(divisionId)}/matches`, {
+      all: true,
+      transform: (items) => items.map(slimMatch),
+      ttl: () => RESULTS_TTL(ev),
+    });
+  }
+
+  async function divisionRankings(eventId, divisionId) {
+    const ev = await event(eventId);
+    return client.get(`/events/${encodeURIComponent(eventId)}/divisions/${encodeURIComponent(divisionId)}/rankings`, {
+      all: true,
+      transform: (items) => items.map(slimRanking),
+      ttl: () => RESULTS_TTL(ev),
+    });
+  }
+
+  async function eventTeams(eventId) {
+    const ev = await event(eventId);
+    return client.get(`/events/${encodeURIComponent(eventId)}/teams`, {
+      all: true,
+      transform: (items) => items.map(slimEventTeam),
+      ttl: () => EVENT_TEAMS_TTL(ev),
+    });
+  }
+
+  /** Every award of a team in a season (one call instead of one per event). */
+  function teamSeasonAwards(teamId, seasonId, { isCurrentSeason }) {
+    return client.get(`/teams/${teamId}/awards?season[]=${seasonId}`, {
+      all: true,
+      transform: (items) => items.map(slimAward),
+      ttl: isCurrentSeason ? 15 * MINUTE : 7 * DAY,
+    });
+  }
+
+  /** Seasons of a program, most recent first: [{ id, name, start, end }]. */
+  function programSeasons(matchType) {
+    const programId = PROGRAM_IDS[matchType] || 1;
+    return client.get(`/seasons?program[]=${programId}`, {
+      all: true,
+      transform: (items) => items
+        .map(s => ({ id: s.id, name: s.name, start: s.start, end: s.end }))
+        .sort((a, b) => new Date(b.start).getTime() - new Date(a.start).getTime()),
+      ttl: DAY,
+    });
+  }
+
+  function programs() {
+    return client.get('/programs', {
+      transform: (d) => (d.data || []).map(p => ({ id: p.id, name: p.name, abbr: p.abbr, code: p.code })),
+      ttl: 7 * DAY,
+    });
+  }
+
+  return { teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs };
+}
+
+export const reData = createReData();

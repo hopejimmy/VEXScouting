@@ -1,5 +1,5 @@
 // src/api/services/seasonResolver.js
-import fetch from 'node-fetch';
+import { re } from './reClient.js';
 import { ROBOTEVENTS_API_BASE, readRobotEventsJson } from '../config/robotevents.js';
 
 // In-memory cache: Map<programKey, { seasonId, seasonName }>
@@ -111,7 +111,7 @@ async function fetchSeasonFromApi(programId) {
   }
 
   try {
-    const response = await fetch(
+    const response = await re.fetch(
       `${ROBOTEVENTS_API_BASE}/seasons?program[]=${programId}&per_page=5`,
       {
         headers: {

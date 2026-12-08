@@ -41,7 +41,8 @@ export function EventsSection({
   const { data: awardsMap, isLoading: isAwardsLoading } = useMultipleTeamAwards(
     teamNumber,
     eventIds,
-    matchType
+    matchType,
+    events[0]?.season?.id ?? currentSeasonId
   );
 
   // Handle event card click
