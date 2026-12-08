@@ -290,6 +290,7 @@ async function migrateSkillsStandings() {
 }
 
 const PROGRAM_IDS = { VRC: 1, VEXIQ: 41, VEXU: 4 };
+const EVENT_PROGRAM_CODES = { 1: 'VRC', 41: 'VEXIQ', 4: 'VEXU' };
 
 /**
  * Season to read skills for: the `season` query value when given, else the
@@ -1572,8 +1573,8 @@ app.get('/api/events/:eventId/teams/:teamNumber/division', async (req, res) => {
 // Get event rankings - teams in a specific event with their world rankings
 app.get('/api/events/:eventId/rankings', async (req, res) => {
   const { eventId } = req.params;
-  const { matchType, grade, divisionId, divisionName } = req.query;
-  const parsedDivisionId = divisionId ? parseInt(divisionId) : null;
+  const { grade, divisionId, divisionName } = req.query;
+  let parsedDivisionId = divisionId ? parseInt(divisionId) : null;
 
   try {
     let eventInfo;
@@ -1586,9 +1587,19 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       throw err;
     }
 
+    // The event's own program wins over the query (a link without matchType
+    // used to fall back to VRC and show a VEX IQ event as empty).
+    const matchType = EVENT_PROGRAM_CODES[eventInfo?.program?.id] || req.query.matchType || 'VRC';
+
+    // An event with one division: the division is the whole event, so there
+    // is nothing to filter (its rankings and schedule are empty before the
+    // event, which used to filter every team out).
+    if (parsedDivisionId && (eventInfo?.divisions?.length ?? 0) <= 1) parsedDivisionId = null;
+
     // Step 1a: Teams of the requested division. The event teams endpoint cannot
     // be filtered by division; division rankings list exactly its teams.
     let divisionTeamNumbers = null;
+    let divisionPending = false;
     if (parsedDivisionId) {
       const rankings = await listOrEmpty(reData.divisionRankings(eventId, parsedDivisionId), 'Division rankings');
       divisionTeamNumbers = new Set(rankings.map(r => r.team?.name?.toUpperCase()).filter(Boolean));
@@ -1608,10 +1619,13 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     let allTeams = await reData.eventTeams(eventId);
 
     // If filtering by division, narrow allTeams to only those in the division.
-    // Note: we gate on `divisionTeamNumbers` (not `.size > 0`). If a division was
-    // requested but membership couldn't be resolved from either rankings or the
-    // match schedule, return zero teams rather than silently unfiltering to the
-    // whole event.
+    // Before a multi-division event, neither rankings nor a schedule exist, so
+    // membership is unknown: show the whole event and say so (divisionPending)
+    // rather than an empty list.
+    if (divisionTeamNumbers && divisionTeamNumbers.size === 0) {
+      divisionPending = true;
+      divisionTeamNumbers = null;
+    }
     if (divisionTeamNumbers) {
       allTeams = allTeams.filter(t => divisionTeamNumbers.has(t.number.toUpperCase()));
       console.log(`Filtered to ${allTeams.length} teams in division ${parsedDivisionId}`);
@@ -1641,7 +1655,8 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       return res.json({
         eventId: parseInt(eventId),
         eventName: eventInfo?.name || 'Unknown Event',
-        matchType: matchType || 'VRC',
+        matchType,
+        divisionPending,
         rankings: [],
         total: 0,
         teamsInEvent: 0,
@@ -1651,9 +1666,8 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
 
     // Step 2: World skills standings of these teams in the event's season,
     // sorted by combined score, autonomous, driver, world rank.
-    const skillsMatchType = matchType || 'VRC';
-    const seasonId = await resolveEventSkillsSeason(eventId, skillsMatchType, req.query.season);
-    const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType: skillsMatchType, seasonId });
+    const seasonId = await resolveEventSkillsSeason(eventId, matchType, req.query.season);
+    const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType, seasonId });
 
     // Step 3: Transform data and add event rank + grade
     const rankings = skillsRows.map((team, index) => ({
@@ -1684,11 +1698,12 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     res.json({
       eventId: parseInt(eventId),
       eventName: eventInfo?.name || 'Unknown Event',
-      matchType: matchType || 'VRC',
+      matchType,
       seasonId,
       grade: grade || 'All',
       divisionId: parsedDivisionId || null,
-      divisionName: divisionName || null,
+      divisionName: parsedDivisionId ? divisionName || null : null,
+      divisionPending,
       rankings,
       total: rankings.length,
       teamsInEvent: filteredTeams.length,

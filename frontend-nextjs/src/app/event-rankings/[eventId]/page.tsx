@@ -19,7 +19,7 @@ export default function EventRankingsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const eventId = params.eventId as string;
-  const matchType = searchParams.get('matchType') || 'VRC';
+  const urlMatchType = searchParams.get('matchType') || 'VRC';
   const returnUrl = searchParams.get('returnUrl') || '/';
   const highlightTeam = searchParams.get('highlightTeam') || undefined;
   const eventNameFromUrl = searchParams.get('eventName') || null;
@@ -30,7 +30,9 @@ export default function EventRankingsPage() {
   
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
 
-  const { data, isLoading, error } = useEventRankings(eventId, matchType, selectedGrade, divisionId, season);
+  const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, selectedGrade, divisionId, season);
+  // The API answers in the event's own program, whatever the link said
+  const matchType = data?.matchType || urlMatchType;
   const { data: skillsSeasons } = useSkillsSeasons(matchType);
   const skillsSeasonName = skillsSeasonLabel(skillsSeasons, data?.seasonId);
   
@@ -178,10 +180,21 @@ export default function EventRankingsPage() {
               </div>
             </div>
 
+            {data.divisionPending && (
+              <Card className="border-amber-200 bg-amber-50">
+                <CardContent className="py-3 text-sm text-amber-800">
+                  The {divisionName ? `${divisionName} ` : ''}division list is not out yet (it comes with the match schedule).
+                  Showing all {data.teamsInEvent} teams registered for the event.
+                </CardContent>
+              </Card>
+            )}
+
             {/* Statistics Cards */}
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               {(() => {
-                const resolvedDivisionName = divisionName || data.divisionName;
+                // Only when the rankings are of one division (not a one-division
+                // event, nor a division whose list is not out yet)
+                const resolvedDivisionName = data.divisionId && !data.divisionPending ? (data.divisionName || divisionName) : null;
                 if (resolvedDivisionName) {
                   return (
                     <Card>
