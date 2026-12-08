@@ -4,8 +4,9 @@
 //
 // skills_standings holds one row per (teamNumber, matchType, seasonId). A season
 // sync fetches the season's world skills standings for each grade list of the
-// program, upserts them, and then deletes rows of that season that were not on
-// any list (teams that dropped off). The daily refresh is a season sync of each
+// program, upserts them with their grade (world ranks are per grade: each list
+// has its own #1), and then deletes rows of that season that were not on any
+// list (teams that dropped off). The daily refresh is a season sync of each
 // program's current season; the admin page can sync any season.
 //
 // Only one job (daily refresh or season sync) runs at a time. The backend runs
@@ -15,11 +16,15 @@ import { refreshSeasonId } from './seasonResolver.js';
 import { ROBOTEVENTS_ORIGIN } from '../config/robotevents.js';
 
 // Programs whose standings we sync. The grade lists of each program together
-// make up its world skills ranking.
+// make up its world skills ranking. `grades` are the VEX site's grade_level
+// values, in the order the VEX site lists them.
 export const SKILLS_PROGRAMS = {
   VRC:   { programId: 1,  label: 'VRC',    grades: ['High School', 'Middle School'] },
   VEXIQ: { programId: 41, label: 'VEX IQ', grades: ['Middle School', 'Elementary'] },
 };
+
+/** Grade stored with a row, named as the VEX API names a team's grade. */
+export const gradeName = (gradeLevel) => (gradeLevel === 'Elementary' ? 'Elementary School' : gradeLevel);
 
 const HISTORY_SIZE = 10;
 let nextJobId = 1;
@@ -86,6 +91,26 @@ export function startSeasonSync(pool, { matchType, seasonId }) {
 /** Start the daily refresh (current season of each program). Returns null if a job is running. */
 export function startDailyRefresh(pool) {
   return startJob({ type: 'daily' }, job => runDailyRefresh(pool, job.steps));
+}
+
+/**
+ * Re-sync every VRC/VEX IQ season that has rows without a grade (stored before
+ * grades were kept), so their world ranks can be shown per grade. Does nothing
+ * when there are none. Returns null if a job is running.
+ */
+export async function startGradeBackfill(pool) {
+  const { rows } = await pool.query(`
+    SELECT DISTINCT matchType, seasonId FROM skills_standings
+     WHERE grade IS NULL AND seasonId > 0 AND matchType = ANY($1)
+     ORDER BY seasonId DESC, matchType`, [Object.keys(SKILLS_PROGRAMS)]);
+  const seasons = rows.map(r => ({ matchType: r.matchtype, seasonId: r.seasonid }));
+  if (!seasons.length) return { job: null, done: Promise.resolve(null), seasons };
+  const started = startJob({ type: 'grade-backfill', seasons }, async job => {
+    const programs = [];
+    for (const s of seasons) programs.push(await syncSeason(pool, s, job.steps));
+    return { failed: programs.some(p => p.failed), programs };
+  });
+  return started && { ...started, seasons };
 }
 
 /**
@@ -163,7 +188,7 @@ export async function syncSeason(pool, { matchType, seasonId }, steps = []) {
       allStored = false;
     } else {
       try {
-        await upsertStandings(pool, data, { matchType, seasonId });
+        await upsertStandings(pool, data, { matchType, seasonId, grade: gradeName(grade) });
         step.status = 'done';
         step.records = data.length;
         records += data.length;
@@ -209,7 +234,7 @@ export async function syncSeason(pool, { matchType, seasonId }, steps = []) {
  * dedicated client: BEGIN and COMMIT sent through pool.query() can land on
  * different connections.
  */
-async function upsertStandings(pool, data, { matchType, seasonId }) {
+async function upsertStandings(pool, data, { matchType, seasonId, grade }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -218,8 +243,8 @@ async function upsertStandings(pool, data, { matchType, seasonId }) {
         INSERT INTO skills_standings (
           teamNumber, teamName, organization, eventRegion, countryRegion,
           rank, score, autonomousSkills, driverSkills,
-          highestAutonomousSkills, highestDriverSkills, matchType, seasonId, lastUpdated
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CURRENT_TIMESTAMP)
+          highestAutonomousSkills, highestDriverSkills, matchType, seasonId, grade, lastUpdated
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, CURRENT_TIMESTAMP)
         ON CONFLICT (teamNumber, matchType, seasonId) DO UPDATE SET
           teamName = EXCLUDED.teamName,
           organization = EXCLUDED.organization,
@@ -231,6 +256,7 @@ async function upsertStandings(pool, data, { matchType, seasonId }) {
           driverSkills = EXCLUDED.driverSkills,
           highestAutonomousSkills = EXCLUDED.highestAutonomousSkills,
           highestDriverSkills = EXCLUDED.highestDriverSkills,
+          grade = EXCLUDED.grade,
           lastUpdated = CURRENT_TIMESTAMP
       `, [
         record.team.team,
@@ -246,6 +272,7 @@ async function upsertStandings(pool, data, { matchType, seasonId }) {
         record.scores.maxDriver,
         matchType,
         seasonId,
+        grade,
       ]);
     }
     await client.query('COMMIT');

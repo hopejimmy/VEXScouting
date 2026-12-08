@@ -7,6 +7,8 @@ export interface Team {
   country: string;
   countryRegion: string;
   // Skills fields are null when the team has no skills score this season.
+  // World ranks are per grade: `grade` is the list `rank` is from.
+  grade?: string | null;
   rank: number | null;
   score: number | null;
   autonomousSkills: number | null;

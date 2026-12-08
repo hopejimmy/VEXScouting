@@ -2,6 +2,7 @@
 
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { rankLabel } from '@/lib/grades';
 import { Match } from '@/hooks/useTeamMatches';
 import { PerformanceData } from '@/hooks/useTeamPerformance';
 import { MatchAnalysisCard } from '@/components/analysis/MatchAnalysisCard';
@@ -152,7 +153,7 @@ function TeamRow({
                 )}
                 {team.team.rank && (
                     <Badge variant="outline" className="text-xs font-normal text-gray-500 bg-white">
-                        Rank #{team.team.rank}
+                        Rank {rankLabel(team.team.rank, team.team.grade)}
                     </Badge>
                 )}
             </div>

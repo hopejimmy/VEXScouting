@@ -2,6 +2,7 @@
 
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { rankLabel } from '@/lib/grades';
 import { Match } from '@/hooks/useTeamMatches';
 import { TeamDriverSkills } from '@/hooks/useTeamDriverSkills';
 
@@ -91,7 +92,7 @@ function TeamPanel({
                 <span className="font-bold text-[15px] text-slate-900">{team}</span>
                 {typeof skills?.rank === 'number' && (
                     <Badge variant="outline" className="text-[10px] font-normal text-gray-500 bg-white h-5 px-1.5">
-                        #{skills.rank}
+                        {rankLabel(skills.rank, skills.grade)}
                     </Badge>
                 )}
                 {sitting && (

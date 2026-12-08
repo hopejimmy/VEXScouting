@@ -7,6 +7,7 @@ export interface MatchTeam {
         id: number;
         name: string;
         rank: number | null;
+        grade?: string | null;
     };
     sitting: boolean;
 }

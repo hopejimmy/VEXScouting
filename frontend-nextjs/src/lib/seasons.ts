@@ -38,6 +38,7 @@ export function formatSeasonName(name?: string | null, id?: number | string | nu
 export function identityOnly(team: Team): Team {
   return {
     ...team,
+    grade: null,
     rank: null,
     score: null,
     autonomousSkills: null,
