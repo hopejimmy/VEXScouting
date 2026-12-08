@@ -7,7 +7,8 @@
 // program, upserts them with their grade (world ranks are per grade: each list
 // has its own #1), and then deletes rows of that season that were not on any
 // list (teams that dropped off). The daily refresh is a season sync of each
-// program's current season; the admin page can sync any season.
+// program's current season (plus, for two weeks after a season switch, the
+// previous season); the admin page can sync any season.
 //
 // Only one job (daily refresh or season sync) runs at a time. The backend runs
 // a single replica, so an in-memory lock is enough.
@@ -113,9 +114,32 @@ export async function startGradeBackfill(pool) {
   return started && { ...started, seasons };
 }
 
+// After a program switches season, its previous season still gets results for
+// a while: whatever came in after its last sync before the switch, and scores
+// entered or corrected late. The daily refresh keeps syncing the previous
+// season for this many days after the switch.
+export const PREVIOUS_SEASON_DAYS = 14;
+
+/**
+ * The season a program switched away from, if the switch (season_config's
+ * updated_at) was less than PREVIOUS_SEASON_DAYS ago: the latest earlier
+ * season we hold standings for. Otherwise null.
+ */
+async function previousSeasonToFinish(pool, matchType, seasonId) {
+  const { rows } = await pool.query(`
+    SELECT (SELECT MAX(s.seasonId) FROM skills_standings s
+             WHERE s.matchType = $1 AND s.seasonId > 0 AND s.seasonId < $2) AS previous
+      FROM season_config c
+     WHERE c.program = $1 AND c.season_id = $2
+       AND c.updated_at > LOCALTIMESTAMP - make_interval(days => $3)`,
+    [matchType, seasonId, PREVIOUS_SEASON_DAYS]);
+  return rows[0]?.previous ?? null;
+}
+
 /**
  * Daily refresh: resolve each program's current season from the VEX API (this
- * is how a new season is picked up) and sync it.
+ * is how a new season is picked up) and sync it. In the first
+ * PREVIOUS_SEASON_DAYS after a season switch, also sync the previous season.
  */
 export async function runDailyRefresh(pool, steps = []) {
   const start = Date.now();
@@ -135,6 +159,14 @@ export async function runDailyRefresh(pool, steps = []) {
     const result = await syncSeason(pool, { matchType, seasonId }, steps);
     programs.push(result);
     if (result.failed) failed = true;
+
+    const previous = await previousSeasonToFinish(pool, matchType, seasonId);
+    if (previous) {
+      console.log(`[skills-sync] ${matchType}: season switched to ${seasonId} recently, also syncing season ${previous}`);
+      const previousResult = await syncSeason(pool, { matchType, seasonId: previous }, steps);
+      programs.push(previousResult);
+      if (previousResult.failed) failed = true;
+    }
   }
 
   const duration = ((Date.now() - start) / 1000).toFixed(1);

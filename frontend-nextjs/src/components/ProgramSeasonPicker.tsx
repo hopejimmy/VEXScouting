@@ -2,7 +2,7 @@
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { SKILLS_PROGRAMS, formatSeasonName, type SkillsProgram } from '@/lib/seasons';
-import type { SkillsSeason } from '@/hooks/useSkillsSeasons';
+import { newSeasonFallback, type SkillsSeason } from '@/hooks/useSkillsSeasons';
 
 interface ProgramSeasonPickerProps {
   matchType: SkillsProgram;
@@ -13,7 +13,10 @@ interface ProgramSeasonPickerProps {
   className?: string;
 }
 
-/** Program toggle (VEX IQ | VRC) and season select for the skills pages. */
+/**
+ * Program toggle (VEX IQ | VRC) and season select for the skills pages. While
+ * the current season has just started, a notice offers the previous season.
+ */
 export function ProgramSeasonPicker({
   matchType,
   seasonId,
@@ -22,6 +25,8 @@ export function ProgramSeasonPicker({
   onSeasonChange,
   className = '',
 }: ProgramSeasonPickerProps) {
+  const fallback = newSeasonFallback(seasons, seasonId);
+
   return (
     <div className={`flex flex-wrap items-center gap-3 ${className}`}>
       <div className="inline-flex rounded-lg border border-gray-300 bg-white p-0.5" role="group" aria-label="Program">
@@ -62,6 +67,25 @@ export function ProgramSeasonPicker({
           ))}
         </SelectContent>
       </Select>
+
+      {fallback && (
+        <div
+          role="status"
+          className="basis-full flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-left text-sm text-amber-900"
+        >
+          <span>
+            {formatSeasonName(fallback.current.name, fallback.current.seasonId)} has just started:
+            only {fallback.current.teams.toLocaleString()} teams have skills scores so far.
+          </span>
+          <button
+            type="button"
+            onClick={() => onSeasonChange(fallback.previous.seasonId)}
+            className="font-medium underline underline-offset-2 hover:text-amber-700"
+          >
+            View {formatSeasonName(fallback.previous.name, fallback.previous.seasonId)}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

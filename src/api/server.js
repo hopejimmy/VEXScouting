@@ -688,7 +688,10 @@ app.post('/api/admin/analysis/start', authenticateToken, requireRole('admin'), a
 
   // Start in background
   const seasonId = await getCurrentSeasonId(pool, 1); // VRC
-  analysisWorker.start(pool, process.env.ROBOTEVENTS_API_TOKEN, seasonId || 197, !!force);
+  if (!seasonId) {
+    return res.status(503).json({ error: 'Current VRC season is unavailable; try again later' });
+  }
+  analysisWorker.start(pool, process.env.ROBOTEVENTS_API_TOKEN, seasonId, !!force);
 
   res.json({ success: true, message: 'Analysis started' });
 });
@@ -1724,7 +1727,10 @@ app.get('/api/teams/:teamNumber/events', async (req, res) => {
     const { teamNumber } = req.params;
     const { season, matchType } = req.query;
     const currentSeasonId = await getCurrentSeasonId(pool, PROGRAM_IDS[matchType] || 1);
-    const seasonId = parseInt(season, 10) || currentSeasonId || 197;
+    const seasonId = parseInt(season, 10) || currentSeasonId;
+    if (!seasonId) {
+      return res.status(503).json({ error: 'Current season is unavailable; pass ?season=' });
+    }
 
     const team = await reData.teamByNumber(teamNumber, matchType);
     if (!team) {
