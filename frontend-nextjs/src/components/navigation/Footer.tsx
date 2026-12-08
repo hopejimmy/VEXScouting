@@ -72,7 +72,15 @@ export function Footer() {
           </p>
           <div className="flex items-center space-x-4 mt-4 md:mt-0">
             <span className="text-xs text-gray-500">
-              Powered by RobotEvents API
+              Data from{' '}
+              <a
+                href="https://events.vex.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-blue-600 underline-offset-2 hover:underline transition-colors"
+              >
+                events.vex.com
+              </a>
             </span>
           </div>
         </div>
