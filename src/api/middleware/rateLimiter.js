@@ -1,10 +1,11 @@
 import rateLimit from 'express-rate-limit';
 
 const windowMs = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000', 10);
-const max = parseInt(process.env.RATE_LIMIT_MAX || '200', 10);
+const max = parseInt(process.env.RATE_LIMIT_MAX || '600', 10);
 const adminMax = parseInt(process.env.ADMIN_RATE_LIMIT_MAX || '60', 10);
 
-// Public API limiter: 200 req/min per IP
+// Public API limiter: 600 req/min per IP. People at a venue or school share
+// one IP, and a team page alone makes several requests.
 export const publicLimiter = rateLimit({
   windowMs,
   max,
