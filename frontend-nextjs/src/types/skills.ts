@@ -91,6 +91,8 @@ export interface EventRankingsResponse {
   grade: string;
   divisionId?: number | null;
   divisionName?: string | null;
+  // A division was asked for but its team list is not out yet: these are all the event's teams
+  divisionPending?: boolean;
   rankings: EventRanking[];
   total: number;
   teamsInEvent: number;
