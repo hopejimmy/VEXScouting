@@ -33,3 +33,25 @@ export function skillsSeasonLabel(seasons: SkillsSeason[] | undefined, seasonId:
   const season = seasons?.find(s => s.seasonId === Number(seasonId));
   return formatSeasonName(season?.name, seasonId);
 }
+
+// A current season with fewer teams than this share of the previous season's
+// has just started: most teams have no skills score in it yet.
+const NEW_SEASON_SHARE = 0.2;
+
+/**
+ * When `seasonId` is the current season and it has just started (few teams
+ * with skills scores compared with the season before), the current and
+ * previous seasons, so the page can offer the previous one. Otherwise null.
+ */
+export function newSeasonFallback(
+  seasons: SkillsSeason[] | undefined,
+  seasonId: number | undefined
+): { current: SkillsSeason; previous: SkillsSeason } | null {
+  const current = seasons?.find(s => s.isCurrent);
+  if (!seasons || !current || current.seasonId !== seasonId) return null;
+  const previous = seasons
+    .filter(s => s.seasonId < current.seasonId && s.teams > 0)
+    .sort((a, b) => b.seasonId - a.seasonId)[0];
+  if (!previous || current.teams >= previous.teams * NEW_SEASON_SHARE) return null;
+  return { current, previous };
+}

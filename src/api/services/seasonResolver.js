@@ -81,8 +81,10 @@ export async function refreshSeasonId(pool, programId) {
     const cached = seasonCache.get(config.key);
     if (!cached || cached.seasonId !== apiResult.seasonId) {
       console.log(`[season-resolver] ${config.key} season changed: ${cached?.seasonId || 'none'} → ${apiResult.seasonId} (${apiResult.seasonName})`);
-      await saveSeasonToDb(pool, config.key, apiResult.seasonId, apiResult.seasonName);
     }
+    // Always written, so the DB follows the API even when the memory cache
+    // already had the new season; updated_at only moves on a real change.
+    await saveSeasonToDb(pool, config.key, apiResult.seasonId, apiResult.seasonName);
     seasonCache.set(config.key, apiResult);
     return apiResult.seasonId;
   }
@@ -147,7 +149,9 @@ async function fetchSeasonFromApi(programId) {
 }
 
 /**
- * Save a season ID to the database (upsert).
+ * Save a season ID to the database (upsert). updated_at is when the program
+ * switched to this season: it only changes when the season ID does. The daily
+ * refresh uses it to keep syncing the previous season for a while.
  */
 async function saveSeasonToDb(pool, programKey, seasonId, seasonName) {
   try {
@@ -157,7 +161,8 @@ async function saveSeasonToDb(pool, programKey, seasonId, seasonName) {
       ON CONFLICT (program) DO UPDATE SET
         season_id = EXCLUDED.season_id,
         season_name = EXCLUDED.season_name,
-        updated_at = CURRENT_TIMESTAMP
+        updated_at = CASE WHEN season_config.season_id IS DISTINCT FROM EXCLUDED.season_id
+                          THEN CURRENT_TIMESTAMP ELSE season_config.updated_at END
     `, [programKey, seasonId, seasonName]);
   } catch (err) {
     console.error(`[season-resolver] Failed to save season to DB:`, err.message);

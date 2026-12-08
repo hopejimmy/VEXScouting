@@ -243,6 +243,46 @@ test('only one job runs at a time; the daily refresh syncs each current season',
   await again.done;
 });
 
+test('after a season switch the daily refresh also syncs the previous season, for two weeks', { skip }, async () => {
+  await newSchema();
+  // VRC was on 197 until now; VEX IQ switched to 203 long ago
+  await pool.query(`INSERT INTO season_config VALUES
+    ('VRC', 197, 'Push Back', LOCALTIMESTAMP - interval '200 days'),
+    ('VEXIQ', 203, 'Level Up', LOCALTIMESTAMP - interval '30 days')`);
+  await insertNew('1A', 'VRC', 197, 1, 280, 'Team 1A', 'High School');
+  await insertNew('9I', 'VEXIQ', 196, 1, 150, 'Team 9I', 'Middle School');
+  fake.skills = {
+    204: { 'High School': [record('1A', 1, 10)], 'Middle School': [record('2M', 1, 8)] },
+    // Scores of the old season that came in after its last sync
+    197: { 'High School': [record('1A', 1, 290)], 'Middle School': [record('7L', 1, 250)] },
+    203: { 'Middle School': [record('3C', 1, 150)], Elementary: [record('4E', 1, 120)] },
+  };
+  const synced = job => job.result.programs.map(p => [p.matchType, p.seasonId]);
+  const switchedAt = async () => (await rows(`SELECT updated_at FROM season_config WHERE program = 'VRC'`))[0].updated_at;
+
+  // Day of the switch: VRC 204 and the season it left; VEX IQ only its current season
+  let job = await mod.startDailyRefresh(pool).done;
+  assert.equal(job.status, 'done');
+  assert.deepEqual(synced(job), [['VRC', 204], ['VRC', 197], ['VEXIQ', 203]]);
+  assert.deepEqual(
+    await rows(`SELECT teamnumber, score FROM skills_standings WHERE seasonid = 197 ORDER BY teamnumber`),
+    [{ teamnumber: '1A', score: 290 }, { teamnumber: '7L', score: 250 }]);
+  const firstSwitch = await switchedAt();
+  assert.deepEqual(
+    await rows(`SELECT season_id, updated_at > LOCALTIMESTAMP - interval '1 minute' AS recent FROM season_config WHERE program = 'VRC'`),
+    [{ season_id: 204, recent: true }], 'switch recorded');
+
+  // A later day without a change keeps the switch time and still finishes 197
+  job = await mod.startDailyRefresh(pool).done;
+  assert.deepEqual(synced(job), [['VRC', 204], ['VRC', 197], ['VEXIQ', 203]]);
+  assert.equal((await switchedAt()).getTime(), firstSwitch.getTime(), 'updated_at only moves on a change');
+
+  // Two weeks later: current seasons only
+  await pool.query(`UPDATE season_config SET updated_at = LOCALTIMESTAMP - interval '15 days' WHERE program = 'VRC'`);
+  job = await mod.startDailyRefresh(pool).done;
+  assert.deepEqual(synced(job), [['VRC', 204], ['VEXIQ', 203]]);
+});
+
 test('grade backfill re-syncs only the seasons that have rows without a grade', { skip }, async () => {
   await newSchema();
   await insertNew('1A', 'VEXIQ', 196, 1, 150);                                    // no grade
