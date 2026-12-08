@@ -73,7 +73,7 @@ const COLUMNS = `
   highestAutonomousSkills INTEGER, highestDriverSkills INTEGER,
   highestAutonomousTimestamp TEXT, highestDriverTimestamp TEXT,
   highestAutonomousStopTime INTEGER, highestDriverStopTime INTEGER,
-  matchType TEXT NOT NULL DEFAULT 'VRC', lastUpdated TIMESTAMP DEFAULT CURRENT_TIMESTAMP`;
+  matchType TEXT NOT NULL DEFAULT 'VRC', grade TEXT, lastUpdated TIMESTAMP DEFAULT CURRENT_TIMESTAMP`;
 
 async function oldSchema() {
   await pool.query('DROP TABLE IF EXISTS skills_standings');
@@ -92,11 +92,11 @@ const insertOld = (num, matchType, rank, score, lastUpdated) => pool.query(
   `INSERT INTO skills_standings (teamNumber, teamName, matchType, rank, score, lastUpdated)
    VALUES ($1, $1, $2, $3, $4, $5)`, [num, matchType, rank, score, lastUpdated]);
 
-const insertNew = (num, matchType, seasonId, rank, score, name = `Team ${num}`) => pool.query(
+const insertNew = (num, matchType, seasonId, rank, score, name = `Team ${num}`, grade = null) => pool.query(
   `INSERT INTO skills_standings (teamNumber, teamName, organization, matchType, seasonId, rank, score,
-     autonomousSkills, driverSkills, highestAutonomousSkills, highestDriverSkills)
-   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, $8)`,
-  [num, name, `${name} Org`, matchType, seasonId, rank, score, score == null ? null : Math.floor(score / 2)]);
+     autonomousSkills, driverSkills, highestAutonomousSkills, highestDriverSkills, grade)
+   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, $8, $9)`,
+  [num, name, `${name} Org`, matchType, seasonId, rank, score, score == null ? null : Math.floor(score / 2), grade]);
 
 const rows = async (sql, params) => (await pool.query(sql, params)).rows;
 const primaryKey = async () => (await rows(`
@@ -165,12 +165,12 @@ test('syncSeason stores rows under the season and leaves other seasons alone', {
   assert.deepEqual(result, { matchType: 'VEXIQ', seasonId: 196, records: 3, pruned: 0, failed: false });
   assert.deepEqual(steps.map(s => [s.status, s.records]), [['done', 2], ['done', 1], ['done', 0]]);
   assert.deepEqual(
-    await rows('SELECT teamnumber, seasonid, rank, score FROM skills_standings ORDER BY seasonid, teamnumber'),
+    await rows('SELECT teamnumber, seasonid, rank, score, grade FROM skills_standings ORDER BY seasonid, teamnumber'),
     [
-      { teamnumber: '1A', seasonid: 196, rank: 3, score: 150 },
-      { teamnumber: '2B', seasonid: 196, rank: 1, score: 180 },
-      { teamnumber: '9E', seasonid: 196, rank: 2, score: 170 },
-      { teamnumber: '1A', seasonid: 203, rank: 1, score: 200 },
+      { teamnumber: '1A', seasonid: 196, rank: 3, score: 150, grade: 'Middle School' },
+      { teamnumber: '2B', seasonid: 196, rank: 1, score: 180, grade: 'Middle School' },
+      { teamnumber: '9E', seasonid: 196, rank: 2, score: 170, grade: 'Elementary School' },
+      { teamnumber: '1A', seasonid: 203, rank: 1, score: 200, grade: null },
     ]);
 });
 
@@ -243,6 +243,30 @@ test('only one job runs at a time; the daily refresh syncs each current season',
   await again.done;
 });
 
+test('grade backfill re-syncs only the seasons that have rows without a grade', { skip }, async () => {
+  await newSchema();
+  await insertNew('1A', 'VEXIQ', 196, 1, 150);                                    // no grade
+  await insertNew('5H', 'VRC', 204, 1, 300, 'Team 5H', 'High School');            // has grade
+  await insertNew('U1', 'VEXU', 0, 1, 10);                                        // legacy upload, never synced
+  fake.skills = { 196: { 'Middle School': [record('1A', 1, 150)], Elementary: [record('9E', 1, 140)] } };
+  fake.requests = [];
+
+  const started = await mod.startGradeBackfill(pool);
+  assert.deepEqual(started.seasons, [{ matchType: 'VEXIQ', seasonId: 196 }]);
+  const job = await started.done;
+  assert.equal(job.status, 'done');
+  assert.equal(job.type, 'grade-backfill');
+  assert.ok(fake.requests.every(r => r.startsWith('/api/seasons/196/')));
+  assert.deepEqual(
+    await rows(`SELECT teamnumber, grade FROM skills_standings WHERE seasonid = 196 ORDER BY teamnumber`),
+    [{ teamnumber: '1A', grade: 'Middle School' }, { teamnumber: '9E', grade: 'Elementary School' }]);
+
+  // Nothing left to fill: no job
+  const again = await mod.startGradeBackfill(pool);
+  assert.equal(again.job, null);
+  assert.deepEqual(again.seasons, []);
+});
+
 // ---- queries --------------------------------------------------------------
 test('queries: identity from the latest season, stats from the requested season, unranked last', { skip }, async () => {
   await newSchema();
@@ -281,10 +305,10 @@ test('queries: identity from the latest season, stats from the requested season,
   assert.deepEqual(
     (await q.getSkillsBatch(pool, { teamNumbers: ['1A', '2B', '3C'], matchType: 'VEXIQ', seasonId: 203 }))
       .sort((a, b) => a.teamNumber.localeCompare(b.teamNumber)),
-    [{ teamNumber: '1A', highestDriverSkills: 110, rank: 2 }, { teamNumber: '3C', highestDriverSkills: 120, rank: 1 }]);
+    [{ teamNumber: '1A', highestDriverSkills: 110, rank: 2, grade: null }, { teamNumber: '3C', highestDriverSkills: 120, rank: 1, grade: null }]);
 
   const ranks = await q.getRankMap(pool, { teamNumbers: ['1A', '2B'], matchType: 'VEXIQ', seasonId: 196 });
-  assert.deepEqual([...ranks.entries()].sort(), [['1A', 5], ['2B', 1]]);
+  assert.deepEqual([...ranks.entries()].sort(), [['1A', { rank: 5, grade: null }], ['2B', { rank: 1, grade: null }]]);
 
   const event = await q.getEventSkills(pool, { teamNumbers: ['1A', '2B', '3C'], matchType: 'VEXIQ', seasonId: 196 });
   assert.deepEqual(event.map(r => r.teamnumber), ['2B', '1A']);
@@ -296,4 +320,22 @@ test('queries: identity from the latest season, stats from the requested season,
   const seasons = await q.listSeasonsWithData(pool, 'VEXIQ');
   assert.deepEqual(seasons.map(s => [s.seasonId, s.teams]), [[203, 2], [196, 2]]);
   assert.ok(seasons[0].lastUpdated instanceof Date);
+});
+
+test('queries: world ranks are per grade, so teams are listed grade by grade', { skip }, async () => {
+  await newSchema();
+  await insertNew('E1', 'VEXIQ', 203, 1, 200, 'Elem One', 'Elementary School');
+  await insertNew('E2', 'VEXIQ', 203, 2, 190, 'Elem Two', 'Elementary School');
+  await insertNew('M1', 'VEXIQ', 203, 1, 250, 'Mid One', 'Middle School');
+  await insertNew('M2', 'VEXIQ', 203, 2, 240, 'Mid Two', 'Middle School');
+  await insertNew('X1', 'VEXIQ', 196, 1, 100, 'Old Only', 'Middle School');      // unranked in 203
+
+  const teams = await mod.queries.searchTeams(pool, { q: '', matchType: 'VEXIQ', seasonId: 203 });
+  assert.deepEqual(teams.map(t => [t.teamNumber, t.grade, t.rank]), [
+    ['M1', 'Middle School', 1],
+    ['M2', 'Middle School', 2],
+    ['E1', 'Elementary School', 1],
+    ['E2', 'Elementary School', 2],
+    ['X1', null, null],
+  ]);
 });

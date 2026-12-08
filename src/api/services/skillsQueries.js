@@ -6,16 +6,21 @@
 // its most recent season's row.
 
 const STAT_COLUMNS = `
-  s.rank, s.score, s.autonomousSkills, s.driverSkills,
+  s.grade, s.rank, s.score, s.autonomousSkills, s.driverSkills,
   s.highestAutonomousSkills, s.highestDriverSkills,
   s.highestAutonomousTimestamp, s.highestDriverTimestamp,
   s.highestAutonomousStopTime, s.highestDriverStopTime,
   s.lastUpdated`;
 
+// World ranks are per grade (each grade list has its own #1), so ranked teams
+// are listed grade by grade, in the order the VEX site lists the grades.
+const GRADE_ORDER = `CASE s.grade WHEN 'High School' THEN 1 WHEN 'Middle School' THEN 2
+  WHEN 'Elementary School' THEN 3 ELSE 4 END`;
+
 /**
  * Teams of a program matching `teamFilter` (a SQL condition on the alias t,
  * using parameters from $3 on), with identity from their latest season and
- * stats from `seasonId`. Ranked teams first, by rank.
+ * stats from `seasonId`. Ranked teams first, grade by grade, by rank.
  */
 async function teamsWithSeasonStats(pool, { matchType, seasonId, teamFilter, filterParams }) {
   const { rows } = await pool.query(`
@@ -36,7 +41,7 @@ async function teamsWithSeasonStats(pool, { matchType, seasonId, teamFilter, fil
       FROM ident i
       LEFT JOIN skills_standings s
         ON s.teamNumber = i.teamNumber AND s.matchType = $1 AND s.seasonId = $2
-     ORDER BY s.rank ASC NULLS LAST, i.teamNumber
+     ORDER BY (s.rank IS NULL), ${GRADE_ORDER}, s.rank, i.teamNumber
   `, [matchType, seasonId, ...filterParams]);
   return rows.map(row => formatTeam(row, matchType, seasonId));
 }
@@ -78,10 +83,10 @@ export async function latestMatchTypeOf(pool, teamNumber) {
   return rows[0]?.matchtype || null;
 }
 
-/** Driver skills and world rank of the given teams in one season (match-up cards). */
+/** Driver skills, world rank and grade of the given teams in one season (match-up cards). */
 export async function getSkillsBatch(pool, { teamNumbers, matchType, seasonId }) {
   const { rows } = await pool.query(
-    `SELECT teamNumber, highestDriverSkills, rank
+    `SELECT teamNumber, highestDriverSkills, rank, grade
        FROM skills_standings
       WHERE teamNumber = ANY($1) AND matchType = $2 AND seasonId = $3`,
     [teamNumbers, matchType, seasonId]
@@ -90,13 +95,14 @@ export async function getSkillsBatch(pool, { teamNumbers, matchType, seasonId })
     teamNumber: r.teamnumber,
     highestDriverSkills: r.highestdriverskills,
     rank: r.rank,
+    grade: r.grade,
   }));
 }
 
-/** Map of teamNumber -> world rank in one season (match list enrichment). */
+/** Map of teamNumber -> { rank, grade } (world rank in one season) for match list enrichment. */
 export async function getRankMap(pool, { teamNumbers, matchType, seasonId }) {
   const rows = await getSkillsBatch(pool, { teamNumbers, matchType, seasonId });
-  return new Map(rows.map(r => [r.teamNumber, r.rank]));
+  return new Map(rows.map(r => [r.teamNumber, { rank: r.rank, grade: r.grade }]));
 }
 
 /**
@@ -134,6 +140,7 @@ export function formatTeam(row, matchType, seasonId) {
     city: row.eventregion?.split(',')[0]?.trim() || '',
     country: row.countryregion || '',
     countryRegion: row.countryregion,
+    grade: row.grade ?? null,
     rank: row.rank,
     score: row.score,
     autonomousSkills: row.autonomousskills,

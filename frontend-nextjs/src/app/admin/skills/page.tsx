@@ -38,7 +38,7 @@ interface JobStep {
 
 interface Job {
   id: number;
-  type: 'daily' | 'season';
+  type: 'daily' | 'season' | 'grade-backfill';
   matchType?: SkillsProgram;
   seasonId?: number;
   status: 'running' | 'done' | 'failed';
@@ -61,6 +61,7 @@ function formatDateTime(value: string | null | undefined): string {
 
 function jobTitle(job: Job): string {
   if (job.type === 'daily') return 'Daily refresh (current VRC and VEX IQ seasons)';
+  if (job.type === 'grade-backfill') return 'Grade backfill (seasons stored before grades were kept)';
   return `${programLabel(job.matchType ?? '')} season ${job.seasonId}`;
 }
 

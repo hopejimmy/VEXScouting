@@ -17,7 +17,7 @@ import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimit
 import { getCurrentSeasonId } from './services/seasonResolver.js';
 import { ROBOTEVENTS_API_BASE } from './config/robotevents.js';
 import cron from 'node-cron';
-import { startDailyRefresh, startSeasonSync, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
+import { startDailyRefresh, startSeasonSync, startGradeBackfill, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
 import { re, ReError } from './services/reClient.js';
@@ -281,6 +281,9 @@ async function migrateSkillsStandings() {
         `${JSON.stringify(currentSeasons)}, deleted ${result.deleted} rows of earlier seasons, tagged ${result.vexu} VEXU rows season 0`);
     }
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_season_rank ON skills_standings (matchType, seasonId, rank)`);
+    // World ranks are per grade; rows synced before this column existed get
+    // their grade from the backfill started after the server is up.
+    await pool.query(`ALTER TABLE skills_standings ADD COLUMN IF NOT EXISTS grade TEXT`);
   } catch (error) {
     console.error('🔥 skills_standings season migration FAILED — skills data will not load until it succeeds:', error);
   }
@@ -1077,6 +1080,12 @@ async function startServer() {
       }, { timezone: 'UTC' });
       console.log(`⏰ Skills refresh cron scheduled: ${cronSchedule} (UTC)`);
 
+      // Fill in the grade of skills rows stored before grades were kept (one-off)
+      startGradeBackfill(pool).then(started => {
+        if (!started) console.warn('[skills-sync] Grade backfill skipped: another skills data job is running');
+        else if (started.seasons.length) console.log(`[skills-sync] Grade backfill started for ${JSON.stringify(started.seasons)}`);
+      }).catch(err => console.error('[skills-sync] Grade backfill failed to start:', err.message));
+
       // Drop VEX API cache entries that expired more than a week ago
       cron.schedule('30 4 * * *', async () => {
         try {
@@ -1788,7 +1797,8 @@ app.get('/api/teams/:teamNumber/events/:eventId/divisions/:divId/matches', async
             team: {
               id: t.team?.id,
               name: t.team?.name,
-              rank: rankingsMap.get(t.team?.name) || null
+              rank: rankingsMap.get(t.team?.name)?.rank || null,
+              grade: rankingsMap.get(t.team?.name)?.grade || null
             },
             sitting: t.sitting
           }))

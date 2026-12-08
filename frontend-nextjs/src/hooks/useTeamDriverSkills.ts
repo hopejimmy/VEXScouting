@@ -6,6 +6,7 @@ export interface TeamDriverSkills {
   teamNumber: string;
   highestDriverSkills: number;
   rank: number;
+  grade?: string | null;
 }
 
 /**

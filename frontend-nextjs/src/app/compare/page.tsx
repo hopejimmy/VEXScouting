@@ -6,6 +6,7 @@ import { GitCompare, Trash2, Heart, Trophy, Building, MapPin, Filter } from 'luc
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { RankBadge } from '@/components/RankBadge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
@@ -286,9 +287,7 @@ function CompareTeamCard({
             </div>
           </div>
           <div className="flex items-center space-x-2">
-            <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-              {team.rank != null ? `#${team.rank}` : 'Unranked'}
-            </Badge>
+            <RankBadge rank={team.rank} grade={team.grade} />
             {/* Action buttons */}
             <div className="flex space-x-1">
               <Button
@@ -375,9 +374,7 @@ function ComparisonTable({ teams, getMatchTypeBadgeColor }: { teams: Team[]; get
             <td className="px-4 py-2 text-sm font-medium text-gray-500">Rank</td>
             {teams.map((team) => (
               <td key={team.teamNumber} className="px-4 py-2 text-center">
-                <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-                  {team.rank != null ? `#${team.rank}` : 'Unranked'}
-                </Badge>
+                <RankBadge rank={team.rank} grade={team.grade} />
               </td>
             ))}
           </tr>

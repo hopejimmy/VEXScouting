@@ -6,6 +6,7 @@ import { Trophy, Search, Heart, GitCompare } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { RankBadge } from '@/components/RankBadge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useQuery } from '@tanstack/react-query';
@@ -16,6 +17,7 @@ import { Footer } from '@/components/navigation/Footer';
 import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
 import { useProgramSeason } from '@/hooks/useProgramSeason';
 import { programLabel } from '@/lib/seasons';
+import { GRADE_INFO, gradeInfo, gradesFor, type Grade } from '@/lib/grades';
 import type { Team } from '@/types/skills';
 
 // Force dynamic rendering for pages that use searchParams
@@ -58,12 +60,25 @@ function HomeContent() {
   const { matchType, seasonId, seasons, ready, seasonLabel, setProgram, setSeason } = useProgramSeason();
   const urlSeason = searchParams.get('season');
 
-  // URL for a search, keeping the selected program and season
+  // Grade filter (world ranks are per grade), kept in the URL as ES / MS / HS.
+  // A grade the program does not have (after switching program) means all.
+  const programGrades = gradesFor(matchType);
+  const urlGrade = searchParams.get('grade');
+  const gradeFilter: Grade | null = programGrades.find(g => GRADE_INFO[g].short === urlGrade) ?? null;
+  const setGradeFilter = (grade: Grade | null) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (grade) params.set('grade', GRADE_INFO[grade].short);
+    else params.delete('grade');
+    router.replace(`/?${params.toString()}`, { scroll: false });
+  };
+
+  // URL for a search, keeping the selected program, season and grade
   const searchUrl = (q: string) => {
     const params = new URLSearchParams();
     if (q.trim()) params.append('q', q.trim());
     params.append('matchType', matchType);
     if (urlSeason) params.append('season', urlSeason);
+    if (gradeFilter) params.append('grade', GRADE_INFO[gradeFilter].short);
     return `/?${params.toString()}`;
   };
 
@@ -109,6 +124,20 @@ function HomeContent() {
   };
 
   const hasResults = data && data.teams && data.teams.length > 0;
+
+  // Results grade by grade: each grade has its own world ranking (its own #1).
+  // Teams without a rank this season (or without a known grade) come last.
+  const teams = data?.teams ?? [];
+  const inGrade = (t: Team, g: Grade) => t.rank != null && t.grade === g;
+  const otherTeams = teams.filter(t => t.rank == null || !gradeInfo(t.grade));
+  const resultGroups: { key: string; title: string | null; teams: Team[] }[] = programGrades.length === 0
+    ? [{ key: 'all', title: null, teams }]
+    : [
+        ...programGrades
+          .filter(g => !gradeFilter || g === gradeFilter)
+          .map(g => ({ key: g, title: `${GRADE_INFO[g].label} world ranking`, teams: teams.filter(t => inGrade(t, g)) })),
+        ...(gradeFilter ? [] : [{ key: 'other', title: 'No world rank this season', teams: otherTeams }]),
+      ].filter(group => group.teams.length > 0);
   const hasQuery = query.trim().length > 0;
   const isTyping = inputQuery.trim() !== query.trim(); // User is typing but search hasn't triggered yet
 
@@ -347,19 +376,57 @@ function HomeContent() {
               </Card>
             )}
 
-            {hasResults && (
+            {/* Grade filter: world ranks are per grade */}
+            {hasResults && programGrades.length > 0 && (
+              <div className="mb-6 flex flex-wrap items-center justify-center gap-2">
+                <span className="text-sm text-gray-600 mr-1">Grade:</span>
+                {[null, ...programGrades].map(g => {
+                  const active = g === gradeFilter;
+                  const count = g ? teams.filter(t => inGrade(t, g)).length : teams.length;
+                  return (
+                    <Button
+                      key={g ?? 'all'}
+                      size="sm"
+                      variant={active ? 'default' : 'outline'}
+                      onClick={() => setGradeFilter(g)}
+                      className="rounded-full"
+                    >
+                      {g ? GRADE_INFO[g].label : 'All'} ({count})
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
+
+            {hasResults && resultGroups.length === 0 && (
+              <Card className="p-8 text-center border-gray-200 bg-gray-50">
+                <p className="text-gray-600">No {gradeFilter ? GRADE_INFO[gradeFilter].label : ''} teams with a world rank match your search.</p>
+              </Card>
+            )}
+
+            {hasResults && resultGroups.map(group => (
+              <section key={group.key} className="mb-10">
+                {group.title && (
+                  <h3 className="mb-4 flex items-center gap-2 text-lg font-semibold text-gray-800">
+                    {gradeInfo(group.key) && (
+                      <Badge variant="secondary" className={gradeInfo(group.key)!.badgeClass}>{gradeInfo(group.key)!.short}</Badge>
+                    )}
+                    {group.title}
+                    <span className="text-sm font-normal text-gray-500">({group.teams.length})</span>
+                  </h3>
+                )}
               <motion.div 
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.4 }}
                 className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
               >
-                {data.teams.map((team, index) => (
+                {group.teams.map((team, index) => (
                   <motion.div
                     key={team.teamNumber}
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.4, delay: index * 0.1 }}
+                    transition={{ duration: 0.4, delay: Math.min(index, 12) * 0.05 }}
                   >
                     <TeamCard 
                       team={team} 
@@ -373,7 +440,8 @@ function HomeContent() {
                   </motion.div>
                 ))}
               </motion.div>
-            )}
+              </section>
+            ))}
           </motion.div>
         )}
       </main>
@@ -454,9 +522,7 @@ function TeamCard({ team, onClick }: { team: Team; onClick?: () => void }) {
             </div>
           </div>
           <div className="flex items-center space-x-2">
-            <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-              {team.rank != null ? `#${team.rank}` : 'Unranked'}
-            </Badge>
+            <RankBadge rank={team.rank} grade={team.grade} />
             {/* Action buttons - shown on hover */}
             <div className="opacity-0 group-hover:opacity-100 transition-opacity duration-200 flex space-x-1">
               <Button

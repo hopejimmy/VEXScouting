@@ -6,6 +6,7 @@ import { Heart, Trash2, GitCompare, Building, MapPin, Filter } from 'lucide-reac
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { RankBadge } from '@/components/RankBadge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
@@ -278,9 +279,7 @@ function FavoriteTeamCard({
             </div>
           </div>
           <div className="flex items-center space-x-2">
-            <Badge variant="secondary" className="bg-blue-100 text-blue-700 border-blue-200">
-              {team.rank != null ? `#${team.rank}` : 'Unranked'}
-            </Badge>
+            <RankBadge rank={team.rank} grade={team.grade} />
             {/* Action buttons */}
             <div className="flex space-x-1">
               <Button

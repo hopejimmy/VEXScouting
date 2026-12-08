@@ -7,6 +7,7 @@ import { ArrowLeft, Trophy, Users, MapPin, Building, Award, Heart, GitCompare } 
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { RankBadge } from '@/components/RankBadge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
@@ -234,13 +235,13 @@ export default function TeamDetailPage() {
               </div>
               <div className="flex flex-col items-end space-y-2">
                 <div className="flex items-center space-x-4">
-                  <Badge
-                    variant="secondary"
-                    className={`bg-blue-100 text-blue-700 border-blue-200 text-lg px-4 py-2 transition-opacity ${isTeamFetching ? 'opacity-50' : ''}`}
+                  <RankBadge
+                    rank={team.rank}
+                    grade={team.grade}
+                    prefix="Rank "
+                    className={`text-lg px-4 py-2 transition-opacity ${isTeamFetching ? 'opacity-50' : ''}`}
                     title={seasonLabel ? `World skills rank in ${seasonLabel}` : undefined}
-                  >
-                    {team.rank != null ? `Rank #${team.rank}` : 'Unranked'}
-                  </Badge>
+                  />
                   <Badge className={getMatchTypeBadgeColor(team.matchType)} variant="outline">
                     {team.matchType}
                   </Badge>
