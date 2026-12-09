@@ -13,7 +13,8 @@
 // then syncs the most urgent due events until it has made `budget` background
 // API calls. What is due depends on the event's phase (as in reData.eventPhase):
 //   finished  one final sync (teams, results, awards), then never again
-//   live      results every 15 min, awards every 30 min, teams every hour
+//   live      results every 15 min, awards every 30 min, teams every hour;
+//             leagues (live for months) every 2 h, 6 h and daily
 //   upcoming  teams hourly if it starts within 7 days, daily within 30 days,
 //             weekly after that
 // Current seasons' event lists are refreshed hourly. An earlier season added
@@ -35,6 +36,12 @@ export const RULES = {
   liveResults: '15 minutes',
   liveAwards: '30 minutes',
   liveTeams: '1 hour',
+  // Leagues run for months with sessions on a few days, so a live event
+  // longer than longEvent is refreshed far less often.
+  longEvent: '3 days',
+  longResults: '2 hours',
+  longAwards: '6 hours',
+  longTeams: '1 day',
   soonTeams: '1 hour',     // starts within 7 days
   monthTeams: '1 day',     // starts within 30 days
   laterTeams: '7 days',
@@ -51,21 +58,25 @@ const DUE_EVENTS_SQL = `
     SELECT id, program, body, start_at, teams_synced_at, results_synced_at, awards_synced_at,
            CASE WHEN now() > COALESCE(end_at, start_at) + $1::interval THEN 'finished'
                 WHEN now() >= start_at - $2::interval THEN 'live'
-                ELSE 'upcoming' END AS phase
+                ELSE 'upcoming' END AS phase,
+           COALESCE(end_at, start_at) - start_at > $13::interval AS long
       FROM re_events
      WHERE final_at IS NULL AND (retry_after IS NULL OR retry_after <= now())
   ), d AS (
     SELECT e.*,
       CASE phase
         WHEN 'finished' THEN true
-        WHEN 'live' THEN teams_synced_at IS NULL OR teams_synced_at < now() - $5::interval
+        WHEN 'live' THEN teams_synced_at IS NULL
+          OR teams_synced_at < now() - CASE WHEN long THEN $12::interval ELSE $5::interval END
         ELSE teams_synced_at IS NULL OR teams_synced_at < now() -
           CASE WHEN start_at < now() + interval '7 days' THEN $6::interval
                WHEN start_at < now() + interval '30 days' THEN $7::interval
                ELSE $8::interval END
       END AS teams_due,
-      phase = 'finished' OR (phase = 'live' AND (results_synced_at IS NULL OR results_synced_at < now() - $3::interval)) AS results_due,
-      phase = 'finished' OR (phase = 'live' AND (awards_synced_at IS NULL OR awards_synced_at < now() - $4::interval)) AS awards_due
+      phase = 'finished' OR (phase = 'live' AND (results_synced_at IS NULL
+        OR results_synced_at < now() - CASE WHEN long THEN $10::interval ELSE $3::interval END)) AS results_due,
+      phase = 'finished' OR (phase = 'live' AND (awards_synced_at IS NULL
+        OR awards_synced_at < now() - CASE WHEN long THEN $11::interval ELSE $4::interval END)) AS awards_due
     FROM e
   )
   SELECT id, program, body, phase, teams_due, results_due, awards_due FROM d
@@ -288,7 +299,8 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
       while (summary.stoppedBy === 'done' && used() < budget) {
         const { rows } = await pool.query(DUE_EVENTS_SQL, [
           RULES.finalAfter, RULES.liveBefore, RULES.liveResults, RULES.liveAwards,
-          RULES.liveTeams, RULES.soonTeams, RULES.monthTeams, RULES.laterTeams, 50]);
+          RULES.liveTeams, RULES.soonTeams, RULES.monthTeams, RULES.laterTeams, 50,
+          RULES.longResults, RULES.longAwards, RULES.longTeams, RULES.longEvent]);
         if (!rows.length) break;
         for (const row of rows) {
           if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
