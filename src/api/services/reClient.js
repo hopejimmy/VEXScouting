@@ -43,7 +43,7 @@ export function createReClient({
   let pool = null;
   const mem = new Map();        // key -> { body, expiresAt }; insertion order = LRU order
   const inflight = new Map();   // key -> Promise
-  const stats = { calls: 0, memHits: 0, dbHits: 0, coalesced: 0, staleServed: 0, rateLimited: 0, busy: 0, errors: 0 };
+  const stats = { calls: 0, backgroundCalls: 0, memHits: 0, dbHits: 0, coalesced: 0, staleServed: 0, rateLimited: 0, busy: 0, errors: 0 };
 
   // ---- quota: token bucket with a priority queue ----
   let tokens = burst;
@@ -106,6 +106,7 @@ export function createReClient({
     for (let attempt = 0; ; attempt++) {
       await acquire(priority);
       stats.calls++;
+      if (priority === 'background') stats.backgroundCalls++;
       const res = await fetchImpl(url, {
         ...init,
         headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json', ...(init.headers || {}) },
@@ -229,17 +230,35 @@ export function createReClient({
     return work;
   }
 
-  /** Put an answer in the cache that was learned from another response. */
-  async function prime(path, body, ttlMs, { all = false } = {}) {
+  /**
+   * Put an answer in the cache that was learned from another response.
+   * background: written by the background sync, which must not push the
+   * pages' working set out of memory. Long-lived answers go to Postgres only
+   * (any memory copy is dropped so the next read loads the new one); short-
+   * lived ones only refresh a copy already in memory (someone is looking).
+   */
+  async function prime(path, body, ttlMs, { all = false, background = false } = {}) {
     const key = `${all ? 'all' : 'get'}:${path}`;
+    if (background && ttlMs >= PERSIST_MIN_TTL && pool) {
+      mem.delete(key);
+      await dbSet(key, { body, expiresAt: ttlMs === FOREVER ? FOREVER : now() + ttlMs });
+      return;
+    }
+    if (background && !mem.has(key)) return;
     const hit = mem.get(key);
     if (hit && hit.expiresAt > now() && hit.expiresAt >= (ttlMs === FOREVER ? FOREVER : now() + ttlMs)) return;
     await store(key, body, ttlMs);
   }
 
+  /** All items of a paginated path, fetched now (not cached). For background sync. */
+  function list(path, { priority = 'user' } = {}) {
+    return fetchAllPages(path, priority);
+  }
+
   return {
     get,
     prime,
+    list,
     fetch: limitedFetch,
     stats: () => ({
       ...stats,

@@ -148,7 +148,44 @@ export function createReData(client = defaultClient) {
     });
   }
 
-  return { teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs };
+  // ---- background sync ----
+  // Fetch fresh copies (never from the cache) at background priority and store
+  // them under the same keys, shapes and lifetimes the reads above use, so a
+  // page finds them in the cache.
+  const BG = { priority: 'background' };
+  const STORE = { all: true, background: true };
+
+  /** Every event of a season, slimmed (the sync keeps them in re_events). */
+  async function refreshSeasonEvents(seasonId) {
+    return (await client.list(`/events?season[]=${encodeURIComponent(seasonId)}`, BG)).map(slimEvent);
+  }
+
+  /** Teams of an event (slim). `ev` is the event's slim details. */
+  async function refreshEventTeams(ev) {
+    const teams = (await client.list(`/events/${ev.id}/teams`, BG)).map(slimEventTeam);
+    await client.prime(`/events/${ev.id}/teams`, teams, EVENT_TEAMS_TTL(ev), STORE);
+    return teams;
+  }
+
+  /** Rankings and matches of one division of an event (slim). */
+  async function refreshDivisionResults(ev, divisionId) {
+    const base = `/events/${ev.id}/divisions/${encodeURIComponent(divisionId)}`;
+    const rankings = (await client.list(`${base}/rankings`, BG)).map(slimRanking);
+    await client.prime(`${base}/rankings`, rankings, RESULTS_TTL(ev), STORE);
+    const matches = (await client.list(`${base}/matches`, BG)).map(slimMatch);
+    await client.prime(`${base}/matches`, matches, RESULTS_TTL(ev), STORE);
+    return { rankings, matches };
+  }
+
+  /** Awards of an event as the API gives them (with teamWinners). */
+  function refreshEventAwards(ev) {
+    return client.list(`/events/${ev.id}/awards`, BG);
+  }
+
+  return {
+    teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs,
+    refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards,
+  };
 }
 
 export const reData = createReData();

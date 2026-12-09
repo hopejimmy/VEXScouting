@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { SKILLS_PROGRAMS, formatSeasonName, programLabel, type SkillsProgram } from '@/lib/seasons';
+import { EventSyncCard } from '@/components/admin/EventSyncCard';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -315,6 +316,14 @@ function SkillsDataContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* Background event sync (follows the program chosen above) */}
+      <EventSyncCard
+        program={program}
+        seasons={seasonsQuery.data?.seasons ?? []}
+        authFetch={authFetch}
+        enabled={!!token}
+      />
     </div>
   );
 }

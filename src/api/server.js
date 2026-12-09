@@ -22,6 +22,11 @@ import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
 import { re, ReError } from './services/reClient.js';
 import { reData } from './services/reData.js';
+import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
+
+// Background sync of current-season events (services/eventSync.js); created
+// once the database pool exists.
+let eventSync = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -634,6 +639,17 @@ async function initializeDatabase() {
     re.attachPool(pool);
     await re.ensureSchema();
 
+    // Mirror of current-season events (services/eventSync.js)
+    eventSync = createEventSync({
+      pool,
+      currentSeasons: async () => ({
+        VRC: await getCurrentSeasonId(pool, 1),
+        VEXIQ: await getCurrentSeasonId(pool, 41),
+      }),
+      budget: Number(process.env.EVENT_SYNC_BUDGET || 60),
+    });
+    await eventSync.ensureSchema();
+
     // Performance indexes for high-traffic endpoints
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamNumber_lower ON skills_standings (LOWER(teamNumber))`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamName_lower ON skills_standings (LOWER(teamName))`);
@@ -754,6 +770,45 @@ app.post('/api/admin/skills-refresh/trigger', authenticateToken, requireRole('ad
     return res.status(409).json({ error: 'A skills data job is already running', current: jobState.current });
   }
   res.status(202).json({ message: 'Skills refresh started', job: started.job });
+});
+
+// Event sync: progress per season, row counts and the last round
+app.get('/api/admin/event-sync/status', authenticateToken, requireRole('admin'), async (req, res) => {
+  if (!eventSync) return res.status(503).json({ error: 'Event sync is not initialized' });
+  try {
+    res.json(await eventSync.status());
+  } catch (error) {
+    console.error('Error reading event sync status:', error);
+    res.status(500).json({ error: 'Error reading event sync status' });
+  }
+});
+
+// Event sync: also mirror an earlier season (its events are synced once)
+app.post('/api/admin/event-sync/seasons', authenticateToken, requireRole('admin'), async (req, res) => {
+  if (!eventSync) return res.status(503).json({ error: 'Event sync is not initialized' });
+  const { matchType } = req.body || {};
+  const seasonId = Number(req.body?.seasonId);
+  if (!SYNC_PROGRAMS.includes(matchType)) {
+    return res.status(400).json({ error: `matchType must be one of ${SYNC_PROGRAMS.join(', ')}` });
+  }
+  if (!Number.isInteger(seasonId) || seasonId <= 0) {
+    return res.status(400).json({ error: 'seasonId must be a positive integer' });
+  }
+  try {
+    const seasons = await fetchProgramSeasons(matchType);
+    if (!seasons.some(s => s.id === seasonId)) {
+      return res.status(400).json({ error: `Season ${seasonId} is not a ${matchType} season` });
+    }
+  } catch (err) {
+    return res.status(502).json({ error: `Could not verify the season with the VEX API: ${err.message}` });
+  }
+  try {
+    await eventSync.addSeason(matchType, seasonId);
+    res.status(202).json({ message: `${matchType} season ${seasonId} added; its events sync in the background` });
+  } catch (error) {
+    console.error('Error adding event sync season:', error);
+    res.status(500).json({ error: 'Error adding the season' });
+  }
 });
 
 // VEX API client: quota queue and cache statistics
@@ -1089,6 +1144,14 @@ async function startServer() {
         if (!started) console.warn('[skills-sync] Grade backfill skipped: another skills data job is running');
         else if (started.seasons.length) console.log(`[skills-sync] Grade backfill started for ${JSON.stringify(started.seasons)}`);
       }).catch(err => console.error('[skills-sync] Grade backfill failed to start:', err.message));
+
+      // Mirror current-season events in the background (EVENT_SYNC=off disables it)
+      if (process.env.EVENT_SYNC === 'off') {
+        console.log('[event-sync] disabled (EVENT_SYNC=off)');
+      } else {
+        eventSync.start();
+        console.log(`[event-sync] started: one round a minute, up to ${process.env.EVENT_SYNC_BUDGET || 60} background API calls each`);
+      }
 
       // Drop VEX API cache entries that expired more than a week ago
       cron.schedule('30 4 * * *', async () => {

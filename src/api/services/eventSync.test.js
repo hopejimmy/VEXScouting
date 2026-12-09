@@ -1,0 +1,238 @@
+// Tests for the background event sync (services/eventSync.js): what each round
+// fetches by event phase, where it stores it, the call budget, and back-off.
+//
+// Needs a throwaway Postgres: TEST_DATABASE_URL=postgres://... node --test
+// The VEX API is a fake fetch.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { createReClient, MINUTE } from './reClient.js';
+import { createReData } from './reData.js';
+import { createEventSync } from './eventSync.js';
+
+const DB_URL = process.env.TEST_DATABASE_URL;
+const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
+const BASE = 'https://vex.test/api/v2';
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+// ---- fake VEX API ----------------------------------------------------------
+const iso = (ms) => new Date(Date.now() + ms).toISOString();
+const ev = (id, start, end, divisions = [1], season = 204) => ({
+  id, sku: `RE-${id}`, name: `Event ${id}`, start: iso(start), end: iso(end),
+  season: { id: season, name: 'S' }, program: { id: 1, code: 'V5RC' }, location: { city: 'X' },
+  divisions: divisions.map(d => ({ id: d, name: `Div ${d}` })), level: 'Other', event_type: 'tournament',
+});
+const EVENTS = {
+  204: [
+    ev(1001, -12 * DAY, -10 * DAY),          // finished
+    ev(1002, -2 * HOUR, DAY, [1, 2]),        // live, two divisions
+    ev(1003, 3 * DAY, 3 * DAY),              // starts within 7 days
+    ev(1004, 60 * DAY, 60 * DAY),            // starts in two months
+    ev(1005, -20 * DAY, -20 * DAY),          // finished, gone from the API
+  ],
+  196: [ev(2001, -300 * DAY, -300 * DAY, [1], 196)],
+};
+const team = (id, number) => ({ id, number, team_name: `T${number}`, organization: 'Org', grade: 'High School' });
+const routes = {};
+let failing = {};   // path prefix -> HTTP status
+for (const [season, events] of Object.entries(EVENTS)) {
+  routes[`/events?season[]=${season}`] = events;
+  for (const e of events) {
+    routes[`/events/${e.id}/teams`] = [team(e.id * 10 + 1, `${e.id}a`), team(e.id * 10 + 2, `${e.id}B`)];
+    routes[`/events/${e.id}/awards`] = [
+      { id: e.id * 100 + 1, title: 'Excellence Award', order: 1, qualifications: ['World Championship'],
+        teamWinners: [{ team: { id: e.id * 10 + 1, name: `${e.id}a` } }, { team: { id: e.id * 10 + 2, name: `${e.id}B` } }] },
+      { id: e.id * 100 + 2, title: 'Volunteer Award', order: 2, qualifications: [], teamWinners: [] },
+    ];
+    for (const d of e.divisions) {
+      routes[`/events/${e.id}/divisions/${d.id}/rankings`] = [{ rank: 1, team: { id: e.id * 10 + 1, name: `${e.id}a` }, wins: 3 }];
+      routes[`/events/${e.id}/divisions/${d.id}/matches`] = [{ id: e.id * 1000 + d.id, name: 'Q1', alliances: [] }];
+    }
+  }
+}
+routes['/events/1005/teams'] = { status: 404 };
+
+const calls = [];
+async function fetchImpl(url) {
+  const path = url.slice(BASE.length).replace(/[?&]per_page=250&page=\d+$/, '');
+  calls.push(path);
+  const failed = Object.keys(failing).find(p => path.startsWith(p));
+  const r = failed ? { status: failing[failed] } : routes[path];
+  if (!r) return new Response('{"message":"not found"}', { status: 404, headers: { 'content-type': 'application/json' } });
+  if (r.status) return new Response('{"message":"x"}', { status: r.status, headers: { 'content-type': 'application/json' } });
+  return new Response(JSON.stringify({ meta: { current_page: 1, last_page: 1 }, data: r }),
+    { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
+// ---- setup -------------------------------------------------------------------
+let pool;
+before(async () => {
+  if (skip) return;
+  // Own schema: test files run in parallel, and reClient.test.js also
+  // recreates re_cache.
+  const admin = new pg.Client({ connectionString: DB_URL });
+  await admin.connect();
+  await admin.query('CREATE SCHEMA IF NOT EXISTS event_sync_test');
+  await admin.end();
+  pool = new pg.Pool({ connectionString: DB_URL, options: '-c search_path=event_sync_test' });
+});
+after(async () => { if (pool) await pool.end(); });
+
+const rows = async (sql, params) => (await pool.query(sql, params)).rows;
+
+async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null } } = {}) {
+  for (const t of ['re_cache', 're_events', 're_event_teams', 're_event_awards', 're_sync_seasons']) {
+    await pool.query(`DROP TABLE IF EXISTS ${t}`);
+  }
+  calls.length = 0;
+  failing = {};
+  const client = createReClient({ fetchImpl, base: BASE, token: () => 't', perMinute: 60000, burst: 1000 });
+  client.attachPool(pool);
+  await client.ensureSchema();
+  const data = createReData(client);
+  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget });
+  await sync.ensureSchema();
+  return { client, data, sync };
+}
+
+// ---- tests -------------------------------------------------------------------
+test('first round: lists the season and syncs each event by its phase, live first', { skip }, async () => {
+  const { client, sync } = await setup();
+  const summary = await sync.tick();
+  assert.equal(summary.stoppedBy, 'done');
+  assert.equal(summary.lists, 1);
+  assert.equal(summary.events, 5);
+  assert.equal(summary.calls, calls.length, 'every call counted as background');
+  assert.equal(client.stats().backgroundCalls, calls.length);
+
+  // Live event first
+  const firstEventCall = calls.findIndex(c => /^\/events\/\d+\//.test(c));
+  assert.match(calls[firstEventCall], /^\/events\/1002\//);
+
+  const state = Object.fromEntries((await rows(`
+    SELECT id, teams_synced_at IS NOT NULL AS teams, results_synced_at IS NOT NULL AS results,
+           awards_synced_at IS NOT NULL AS awards, final_at IS NOT NULL AS final, last_error
+      FROM re_events ORDER BY id`)).map(r => [r.id, r]));
+  assert.deepEqual(state[1001], { id: 1001, teams: true, results: true, awards: true, final: true, last_error: null });
+  assert.deepEqual(state[1002], { id: 1002, teams: true, results: true, awards: true, final: false, last_error: null });
+  assert.deepEqual(state[1003], { id: 1003, teams: true, results: false, awards: false, final: false, last_error: null });
+  assert.deepEqual(state[1004], { id: 1004, teams: true, results: false, awards: false, final: false, last_error: null });
+  assert.equal(state[1005].final, true, 'a 404 event is not asked for again');
+  assert.match(state[1005].last_error, /^404/);
+
+  // Upcoming events: teams only
+  assert.ok(!calls.some(c => /^\/events\/100[34]\/(awards|divisions)/.test(c)));
+  // Both divisions of the live event
+  assert.ok(calls.includes('/events/1002/divisions/2/matches'));
+
+  // Teams and awards tables (numbers upper-cased; awards without a team left out)
+  assert.deepEqual(await rows(`SELECT team_id, team_number, program FROM re_event_teams WHERE event_id = 1001 ORDER BY team_id`),
+    [{ team_id: 10011, team_number: '1001A', program: 'VRC' }, { team_id: 10012, team_number: '1001B', program: 'VRC' }]);
+  assert.deepEqual(await rows(`SELECT award_id, team_number, title, qualifications FROM re_event_awards WHERE event_id = 1001 ORDER BY team_id`), [
+    { award_id: 100101, team_number: '1001A', title: 'Excellence Award', qualifications: ['World Championship'] },
+    { award_id: 100101, team_number: '1001B', title: 'Excellence Award', qualifications: ['World Championship'] },
+  ]);
+
+  // The sync put nothing into the memory cache: long-lived copies go to
+  // Postgres, short-lived ones nobody is looking at are not kept.
+  assert.equal(client.stats().memEntries, 0);
+
+  // Finished results are stored for good in Postgres and read with the
+  // pages' key without calling the API.
+  assert.deepEqual(await rows(`SELECT expires_at FROM re_cache WHERE key = 'all:/events/1001/divisions/1/matches'`), [{ expires_at: null }]);
+  let before = calls.length;
+  const finished = await client.get('/events/1001/divisions/1/matches', { all: true, ttl: MINUTE });
+  assert.equal(finished[0].id, 1001001);
+  assert.equal(calls.length, before, 'served from the synced copy');
+
+  // A short-lived (live) copy someone is looking at is refreshed in place.
+  await client.get('/events/1002/divisions/2/rankings', { all: true, ttl: MINUTE });
+  routes['/events/1002/divisions/2/rankings'] = [{ rank: 1, team: { id: 1, name: 'NEW1' } }];
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '20 minutes' WHERE id = 1002`);
+  await sync.tick();
+  before = calls.length;
+  const live = await client.get('/events/1002/divisions/2/rankings', { all: true, ttl: MINUTE });
+  assert.equal(live[0].team.name, 'NEW1');
+  assert.equal(calls.length, before, 'served from the refreshed copy');
+  routes['/events/1002/divisions/2/rankings'] = [{ rank: 1, team: { id: 10021, name: '1002a' }, wins: 3 }];
+});
+
+test('later rounds: nothing is due right away; only what went stale is fetched again', { skip }, async () => {
+  const { sync } = await setup();
+  await sync.tick();
+
+  calls.length = 0;
+  let summary = await sync.tick();
+  assert.deepEqual([summary.lists, summary.events, summary.calls], [0, 0, 0]);
+
+  // Live results 20 minutes old (due every 15); teams of the event in 3 days
+  // 2 hours old (due hourly); teams of the event in 2 months 2 days old (due weekly)
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '20 minutes' WHERE id = 1002`);
+  await pool.query(`UPDATE re_events SET teams_synced_at = now() - interval '2 hours' WHERE id = 1003`);
+  await pool.query(`UPDATE re_events SET teams_synced_at = now() - interval '2 days' WHERE id = 1004`);
+  summary = await sync.tick();
+  assert.equal(summary.events, 2);
+  assert.deepEqual(calls.sort(), [
+    '/events/1002/divisions/1/matches', '/events/1002/divisions/1/rankings',
+    '/events/1002/divisions/2/matches', '/events/1002/divisions/2/rankings',
+    '/events/1003/teams',
+  ]);
+
+  // The current season's list is refreshed hourly
+  await pool.query(`UPDATE re_sync_seasons SET list_synced_at = now() - interval '2 hours'`);
+  calls.length = 0;
+  summary = await sync.tick();
+  assert.equal(summary.lists, 1);
+  assert.deepEqual(calls, ['/events?season[]=204']);
+});
+
+test('a round stops at its call budget; a failing event backs off', { skip }, async () => {
+  const { sync } = await setup({ budget: 4 });
+  let summary = await sync.tick();
+  assert.equal(summary.stoppedBy, 'budget');
+  assert.ok(summary.calls >= 4 && summary.calls <= 8, `calls ${summary.calls}`);
+
+  // Finish the backfill, then make one event fail
+  const { sync: big } = await setup();
+  failing = { '/events/1003/teams': 500 };
+  summary = await big.tick();
+  assert.equal(summary.errors, 1);
+  const [r] = await rows(`SELECT error_count, last_error, retry_after > now() + interval '4 minutes' AS backs_off FROM re_events WHERE id = 1003`);
+  assert.equal(r.error_count, 1);
+  assert.match(r.last_error, /500/);
+  assert.equal(r.backs_off, true);
+
+  // Not retried before retry_after, even though its teams are due
+  failing = {};
+  calls.length = 0;
+  summary = await big.tick();
+  assert.ok(!calls.includes('/events/1003/teams'));
+
+  // Retried once retry_after has passed; success clears the error
+  await pool.query(`UPDATE re_events SET retry_after = now() - interval '1 second' WHERE id = 1003`);
+  await big.tick();
+  assert.deepEqual(await rows(`SELECT error_count, last_error, retry_after FROM re_events WHERE id = 1003`),
+    [{ error_count: 0, last_error: null, retry_after: null }]);
+});
+
+test('an earlier season added by the admin is listed once and its events synced once', { skip }, async () => {
+  const { sync } = await setup({ current: { VRC: null, VEXIQ: null } });
+  await sync.addSeason('VEXIQ', 196);
+  await assert.rejects(sync.addSeason('VEXU', 1), /program must be/);
+
+  let summary = await sync.tick();
+  assert.equal(summary.lists, 1);
+  assert.deepEqual(await rows(`SELECT id, program, final_at IS NOT NULL AS final FROM re_events`),
+    [{ id: 2001, program: 'VEXIQ', final: true }]);
+
+  await pool.query(`UPDATE re_sync_seasons SET list_synced_at = now() - interval '2 days'`);
+  calls.length = 0;
+  summary = await sync.tick();
+  assert.deepEqual([summary.lists, summary.events, calls.length], [0, 0, 0], 'not a current season: not listed again');
+
+  const status = await sync.status();
+  assert.deepEqual(status.seasons.map(s => [s.program, s.seasonId, s.events, s.final]), [['VEXIQ', 196, 1, 1]]);
+  assert.equal(status.teamRows, 2);
+  assert.equal(status.awardRows, 2);
+});
