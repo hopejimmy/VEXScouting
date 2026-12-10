@@ -152,9 +152,13 @@ export function createReClient({
   async function dbGet(key) {
     if (!pool) return null;
     try {
-      const { rows } = await pool.query('SELECT body, expires_at FROM re_cache WHERE key = $1', [key]);
+      const { rows } = await pool.query('SELECT body, expires_at, fetched_at FROM re_cache WHERE key = $1', [key]);
       if (!rows.length) return null;
-      return { body: rows[0].body, expiresAt: rows[0].expires_at ? new Date(rows[0].expires_at).getTime() : FOREVER };
+      return {
+        body: rows[0].body,
+        expiresAt: rows[0].expires_at ? new Date(rows[0].expires_at).getTime() : FOREVER,
+        fetchedAt: new Date(rows[0].fetched_at).getTime(),
+      };
     } catch (err) {
       console.warn(`[re-client] cache read failed: ${err.message}`);
       return null;
@@ -175,7 +179,7 @@ export function createReClient({
   }
 
   async function store(key, body, ttlMs) {
-    const entry = { body, expiresAt: ttlMs === FOREVER ? FOREVER : now() + ttlMs };
+    const entry = { body, expiresAt: ttlMs === FOREVER ? FOREVER : now() + ttlMs, fetchedAt: now() };
     memSet(key, entry);
     if (ttlMs >= PERSIST_MIN_TTL) await dbSet(key, entry);
     return entry;
@@ -220,7 +224,7 @@ export function createReClient({
         stats.errors++;
         if (stale && err.status !== 404) {
           stats.staleServed++;
-          memSet(key, { body: stale.body, expiresAt: now() + MINUTE });
+          memSet(key, { body: stale.body, expiresAt: now() + MINUTE, fetchedAt: stale.fetchedAt });
           return stale.body;
         }
         throw err;
@@ -250,6 +254,14 @@ export function createReClient({
     await store(key, body, ttlMs);
   }
 
+  /**
+   * When the copy of a path that the last get() returned was fetched from the
+   * API (ms), or null if it is not in memory. For "updated X min ago" labels.
+   */
+  function fetchedAt(path, { all = false } = {}) {
+    return mem.get(`${all ? 'all' : 'get'}:${path}`)?.fetchedAt ?? null;
+  }
+
   /** All items of a paginated path, fetched now (not cached). For background sync. */
   function list(path, { priority = 'user' } = {}) {
     return fetchAllPages(path, priority);
@@ -259,6 +271,7 @@ export function createReClient({
     get,
     prime,
     list,
+    fetchedAt,
     fetch: limitedFetch,
     stats: () => ({
       ...stats,

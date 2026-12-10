@@ -93,6 +93,8 @@ export interface EventRankingsResponse {
   divisionName?: string | null;
   // A division was asked for but its team list is not out yet: these are all the event's teams
   divisionPending?: boolean;
+  // When the event's team list was fetched from the VEX API (ISO)
+  teamsUpdatedAt?: string | null;
   rankings: EventRanking[];
   total: number;
   teamsInEvent: number;

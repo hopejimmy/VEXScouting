@@ -1,0 +1,94 @@
+// src/api/services/mirror.js
+//
+// Reads from the event mirror that eventSync.js fills (performance phase 2,
+// step 2). reData asks here first and falls back to the VEX API (through the
+// cached client) whenever this returns null.
+//
+// A team's events and awards are only answered for a season whose mirror is
+// complete, so a page never shows half a list while the sync is catching up:
+//   teams   every event of the season has its teams synced (or is final)
+//   awards  every event that has started has its awards synced (or is final)
+// Events that keep failing (MAX_ERRORS times) do not hold a season back.
+//
+// EVENT_SYNC_READS=off turns all of this off (reads go to the API as before).
+
+// An event failing this many times in a row is left out of the completeness check.
+const MAX_ERRORS = 5;
+// How long a season's completeness is reused before it is checked again.
+const COVERAGE_TTL_MS = 60 * 1000;
+
+const SLIM_AWARD = (r) => ({
+  id: r.award_id, title: r.title, qualifications: r.qualifications || [], order: r.award_order,
+  event: { id: r.event_id, name: r.event_name },
+});
+
+export function createMirror({ pool, enabled = () => process.env.EVENT_SYNC_READS !== 'off', now = Date.now }) {
+  let coverage = new Map();   // seasonId -> { teams, awards }
+  let coverageAt = 0;
+  let loading = null;
+
+  async function loadCoverage() {
+    const { rows } = await pool.query(`
+      SELECT s.season_id,
+        NOT EXISTS (SELECT 1 FROM re_events e
+                     WHERE e.season_id = s.season_id AND e.final_at IS NULL
+                       AND e.teams_synced_at IS NULL AND e.error_count < $1) AS teams,
+        NOT EXISTS (SELECT 1 FROM re_events e
+                     WHERE e.season_id = s.season_id AND e.final_at IS NULL AND e.start_at <= now()
+                       AND e.awards_synced_at IS NULL AND e.error_count < $1) AS awards
+        FROM re_sync_seasons s
+       WHERE s.list_synced_at IS NOT NULL`, [MAX_ERRORS]);
+    coverage = new Map(rows.map(r => [r.season_id, { teams: r.teams, awards: r.awards }]));
+    coverageAt = now();
+  }
+
+  /** { teams, awards } completeness of a season's mirror, or null if not mirrored. */
+  async function seasonCoverage(seasonId) {
+    if (now() - coverageAt > COVERAGE_TTL_MS) {
+      loading ??= loadCoverage().finally(() => { loading = null; });
+      await loading;
+    }
+    return coverage.get(Number(seasonId)) || null;
+  }
+
+  /** RobotEvents team { id, number } for a team number, or null if not in the mirror. */
+  async function teamByNumber(teamNumber, matchType) {
+    if (!enabled()) return null;
+    const { rows } = await pool.query(
+      `SELECT team_id, team_number FROM re_event_teams WHERE team_number = $1 AND program = $2 LIMIT 1`,
+      [String(teamNumber).toUpperCase(), matchType]);
+    return rows[0] ? { id: rows[0].team_id, number: rows[0].team_number } : null;
+  }
+
+  /** Events of a team in a season (slim, by start), or null if the season is not complete. */
+  async function teamEvents(teamId, seasonId) {
+    if (!enabled() || !(await seasonCoverage(seasonId))?.teams) return null;
+    const { rows } = await pool.query(`
+      SELECT e.body FROM re_event_teams t JOIN re_events e ON e.id = t.event_id
+       WHERE t.team_id = $1 AND e.season_id = $2
+       ORDER BY e.start_at, e.id`, [teamId, seasonId]);
+    return rows.map(r => r.body);
+  }
+
+  /** Awards of a team in a season (slim, like reData.teamSeasonAwards), or null if not complete. */
+  async function teamSeasonAwards(teamId, seasonId) {
+    if (!enabled() || !(await seasonCoverage(seasonId))?.awards) return null;
+    const { rows } = await pool.query(`
+      SELECT a.award_id, a.title, a.qualifications, a.award_order, e.id AS event_id, e.body->>'name' AS event_name
+        FROM re_event_awards a JOIN re_events e ON e.id = a.event_id
+       WHERE a.team_id = $1 AND e.season_id = $2
+       ORDER BY e.start_at, a.award_order, a.award_id`, [teamId, seasonId]);
+    return rows.map(SLIM_AWARD);
+  }
+
+  /** An event's slim details, or null if it is not in the mirror. */
+  async function event(eventId) {
+    if (!enabled()) return null;
+    const id = Number(eventId);
+    if (!Number.isInteger(id)) return null;
+    const { rows } = await pool.query('SELECT body FROM re_events WHERE id = $1', [id]);
+    return rows[0]?.body ?? null;
+  }
+
+  return { seasonCoverage, teamByNumber, teamEvents, teamSeasonAwards, event };
+}

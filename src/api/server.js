@@ -23,10 +23,12 @@ import * as skillsQueries from './services/skillsQueries.js';
 import { re, ReError } from './services/reClient.js';
 import { reData } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
+import { createMirror } from './services/mirror.js';
 
 // Background sync of current-season events (services/eventSync.js); created
-// once the database pool exists.
+// once the database pool exists. `mirror` reads from it (services/mirror.js).
 let eventSync = null;
+let mirror = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -650,6 +652,13 @@ async function initializeDatabase() {
     });
     await eventSync.ensureSchema();
 
+    // Pages read team IDs, a team's events and awards, and event details from
+    // the mirror once it is complete (services/mirror.js); EVENT_SYNC_READS=off
+    // sends them to the VEX API as before.
+    mirror = createMirror({ pool });
+    reData.attachMirror(mirror);
+    console.log(`[mirror] reads ${process.env.EVENT_SYNC_READS === 'off' ? 'off (EVENT_SYNC_READS=off)' : 'on'}`);
+
     // Performance indexes for high-traffic endpoints
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamNumber_lower ON skills_standings (LOWER(teamNumber))`);
     await pool.query(`CREATE INDEX IF NOT EXISTS idx_skills_teamName_lower ON skills_standings (LOWER(teamName))`);
@@ -776,7 +785,15 @@ app.post('/api/admin/skills-refresh/trigger', authenticateToken, requireRole('ad
 app.get('/api/admin/event-sync/status', authenticateToken, requireRole('admin'), async (req, res) => {
   if (!eventSync) return res.status(503).json({ error: 'Event sync is not initialized' });
   try {
-    res.json(await eventSync.status());
+    const status = await eventSync.status();
+    // Whether pages read each season's team events and awards locally yet
+    const readsOn = process.env.EVENT_SYNC_READS !== 'off';
+    for (const s of status.seasons) {
+      const coverage = mirror && readsOn ? await mirror.seasonCoverage(s.seasonId) : null;
+      s.readsLocal = { teams: !!coverage?.teams, awards: !!coverage?.awards };
+    }
+    status.readsEnabled = readsOn;
+    res.json(status);
   } catch (error) {
     console.error('Error reading event sync status:', error);
     res.status(500).json({ error: 'Error reading event sync status' });
@@ -1683,6 +1700,8 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     // Step 1b: All teams registered for the event (grades and team details);
     // narrowed to the division below when one was requested.
     let allTeams = await reData.eventTeams(eventId);
+    const teamsFetchedAt = re.fetchedAt(`/events/${eventId}/teams`, { all: true });
+    const teamsUpdatedAt = teamsFetchedAt ? new Date(teamsFetchedAt).toISOString() : null;
 
     // If filtering by division, narrow allTeams to only those in the division.
     // Before a multi-division event, neither rankings nor a schedule exist, so
@@ -1723,6 +1742,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
         eventName: eventInfo?.name || 'Unknown Event',
         matchType,
         divisionPending,
+        teamsUpdatedAt,
         rankings: [],
         total: 0,
         teamsInEvent: 0,
@@ -1770,6 +1790,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       divisionId: parsedDivisionId || null,
       divisionName: parsedDivisionId ? divisionName || null : null,
       divisionPending,
+      teamsUpdatedAt,
       rankings,
       total: rankings.length,
       teamsInEvent: filteredTeams.length,

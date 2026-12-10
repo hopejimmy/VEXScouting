@@ -9,6 +9,7 @@ import pg from 'pg';
 import { createReClient, MINUTE } from './reClient.js';
 import { createReData } from './reData.js';
 import { createEventSync } from './eventSync.js';
+import { createMirror } from './mirror.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -56,6 +57,9 @@ for (const [season, events] of Object.entries(EVENTS)) {
   }
 }
 routes['/events/1005/teams'] = { status: 404 };
+// Per-team endpoints, used only when the mirror cannot answer
+routes['/teams/10011/events?season[]=204'] = [EVENTS[204][0]];
+routes['/teams/10011/awards?season[]=204'] = [];
 
 const calls = [];
 async function fetchImpl(url) {
@@ -259,4 +263,61 @@ test('an earlier season added by the admin is listed once and its events synced 
   assert.deepEqual(status.seasons.map(s => [s.program, s.seasonId, s.events, s.final]), [['VEXIQ', 196, 1, 1]]);
   assert.equal(status.teamRows, 2);
   assert.equal(status.awardRows, 2);
+});
+
+// ---- reads from the mirror (step 2) -------------------------------------------
+test('mirror: a complete season answers team IDs, events, awards and event details without the API', { skip }, async () => {
+  const { data, sync } = await setup();
+  await sync.tick();
+  const mirror = createMirror({ pool, enabled: () => true });
+  data.attachMirror(mirror);
+
+  assert.deepEqual(await mirror.seasonCoverage(204), { teams: true, awards: true });
+  assert.equal(await mirror.seasonCoverage(999), null, 'a season that is not mirrored');
+
+  calls.length = 0;
+  assert.deepEqual(await data.teamByNumber('1001a', 'VRC'), { id: 10011, number: '1001A' });
+  const events = await data.teamEvents(10011, 204, { isCurrentSeason: true });
+  assert.deepEqual(events.map(e => e.id), [1001]);
+  assert.deepEqual(await data.teamSeasonAwards(10011, 204, { isCurrentSeason: true }), [
+    { id: 100101, title: 'Excellence Award', qualifications: ['World Championship'], order: 1, event: { id: 1001, name: 'Event 1001' } },
+  ]);
+  assert.equal((await data.event(1003)).name, 'Event 1003');
+  // A team in a complete season with no events: an empty list, not a fallback
+  assert.deepEqual(await data.teamEvents(424242, 204, { isCurrentSeason: true }), []);
+  assert.deepEqual(calls, [], 'no API calls');
+
+  // Unknown here: falls back to the API
+  assert.equal(await mirror.teamByNumber('NOPE1', 'VRC'), null);
+  assert.equal(await mirror.teamByNumber('1001A', 'VEXIQ'), null, 'program must match');
+});
+
+test('mirror: an incomplete season falls back to the API; events failing for good do not hold it back', { skip }, async () => {
+  const { data, sync } = await setup();
+  await sync.tick();
+  await pool.query(`UPDATE re_events SET teams_synced_at = NULL, awards_synced_at = NULL WHERE id = 1001`);
+  await pool.query(`UPDATE re_events SET final_at = NULL WHERE id = 1001`);
+  let t = Date.now();
+  const mirror = createMirror({ pool, enabled: () => true, now: () => t });
+  data.attachMirror(mirror);
+
+  assert.deepEqual(await mirror.seasonCoverage(204), { teams: false, awards: false });
+  calls.length = 0;
+  const events = await data.teamEvents(10011, 204, { isCurrentSeason: true });
+  assert.deepEqual(events.map(e => e.id), [1001]);
+  assert.deepEqual(calls, ['/teams/10011/events?season[]=204'], 'fetched from the API');
+
+  // The one missing event keeps failing: after 5 failures it no longer counts
+  await pool.query(`UPDATE re_events SET error_count = 5 WHERE id = 1001`);
+  t += 61 * 1000;   // coverage is re-checked after a minute
+  assert.deepEqual(await mirror.seasonCoverage(204), { teams: true, awards: true });
+});
+
+test('mirror: EVENT_SYNC_READS=off sends every read to the API', { skip }, async () => {
+  const { data, sync } = await setup();
+  await sync.tick();
+  data.attachMirror(createMirror({ pool, enabled: () => false }));
+  calls.length = 0;
+  await data.teamEvents(10011, 204, { isCurrentSeason: true });
+  assert.deepEqual(calls, ['/teams/10011/events?season[]=204']);
 });
