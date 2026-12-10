@@ -18,6 +18,8 @@ interface EventSyncSeason {
   final: number;
   failing: number;
   lastSyncedAt: string | null;
+  /** Whether pages already read this season's team events / awards from our database. */
+  readsLocal?: { teams: boolean; awards: boolean };
 }
 
 interface EventSyncStatus {
@@ -39,6 +41,14 @@ interface EventSyncStatus {
   seasons: EventSyncSeason[];
   teamRows: number;
   awardRows: number;
+  readsEnabled?: boolean;
+}
+
+function readsLabel(s: EventSyncSeason, readsEnabled: boolean | undefined): string {
+  if (readsEnabled === false) return 'Off';
+  if (s.readsLocal?.teams && s.readsLocal?.awards) return 'Yes';
+  if (s.readsLocal?.teams) return 'Events only';
+  return 'Not yet';
 }
 
 interface EventSyncCardProps {
@@ -156,7 +166,10 @@ export function EventSyncCard({ program, seasons, authFetch, enabled }: EventSyn
                 <th className="py-2 pr-4 font-medium text-right">Teams synced</th>
                 <th className="py-2 pr-4 font-medium text-right">Final</th>
                 <th className="py-2 pr-4 font-medium text-right">Failing</th>
-                <th className="py-2 font-medium">Last synced</th>
+                <th className="py-2 pr-4 font-medium">Last synced</th>
+                <th className="py-2 font-medium" title="Team pages read this season's events and awards from our database once every event is synced">
+                  Pages read locally
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -175,7 +188,10 @@ export function EventSyncCard({ program, seasons, authFetch, enabled }: EventSyn
                   </td>
                   <td className="py-2 pr-4 text-right tabular-nums">{s.final.toLocaleString()}</td>
                   <td className={`py-2 pr-4 text-right tabular-nums ${s.failing ? 'text-red-700' : ''}`}>{s.failing}</td>
-                  <td className="py-2 text-gray-600">{formatDateTime(s.lastSyncedAt)}</td>
+                  <td className="py-2 pr-4 text-gray-600">{formatDateTime(s.lastSyncedAt)}</td>
+                  <td className={`py-2 ${readsLabel(s, status?.readsEnabled) === 'Yes' ? 'text-green-700 font-medium' : 'text-gray-500'}`}>
+                    {readsLabel(s, status?.readsEnabled)}
+                  </td>
                 </tr>
               ))}
             </tbody>

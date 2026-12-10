@@ -13,6 +13,7 @@ import { useEventRankings } from '@/hooks/useEventRankings';
 import { useSkillsSeasons, skillsSeasonLabel } from '@/hooks/useSkillsSeasons';
 import { RankingsTable } from '@/components/event-rankings/RankingsTable';
 import { Header } from '@/components/navigation/Header';
+import { timeAgo } from '@/lib/timeAgo';
 
 export default function EventRankingsPage() {
   const params = useParams();
@@ -209,6 +210,9 @@ export default function EventRankingsPage() {
                           {resolvedDivisionName}
                         </p>
                         <p className="text-sm text-gray-500 mt-1">{data.teamsInEvent} teams</p>
+                        {data.teamsUpdatedAt && (
+                          <p className="text-xs text-gray-400 mt-1">Team list updated {timeAgo(data.teamsUpdatedAt)}</p>
+                        )}
                       </CardContent>
                     </Card>
                   );
@@ -223,6 +227,9 @@ export default function EventRankingsPage() {
                     </CardHeader>
                     <CardContent>
                       <p className="text-3xl font-bold text-gray-900">{data.teamsInEvent}</p>
+                      {data.teamsUpdatedAt && (
+                        <p className="text-xs text-gray-400 mt-1">Team list updated {timeAgo(data.teamsUpdatedAt)}</p>
+                      )}
                     </CardContent>
                   </Card>
                 );

@@ -41,6 +41,23 @@ test('a cached answer is served without calling the API again', async () => {
   assert.equal(re.stats().memHits, 1);
 });
 
+test('fetchedAt tells when the copy a page got was fetched; a stale copy keeps its time', async () => {
+  let t = 1_000_000;
+  let fail = false;
+  const api = fakeApi({ '/programs': () => (fail ? { status: 500, body: {} } : { data: [] }) });
+  const re = client(api.fetchImpl, { now: () => t });
+  assert.equal(re.fetchedAt('/programs'), null);
+  await re.get('/programs', { ttl: MINUTE });
+  assert.equal(re.fetchedAt('/programs'), 1_000_000);
+  t += 30_000;
+  await re.get('/programs', { ttl: MINUTE });            // cache hit
+  assert.equal(re.fetchedAt('/programs'), 1_000_000);
+  t += MINUTE;
+  fail = true;
+  await re.get('/programs', { ttl: MINUTE });            // API fails: last copy served
+  assert.equal(re.fetchedAt('/programs'), 1_000_000, 'not shown as fresh');
+});
+
 test('an expired answer is fetched again', async () => {
   let t = 1_000_000;
   const api = fakeApi({ '/programs': (p, n) => ({ data: [{ id: n }] }) });

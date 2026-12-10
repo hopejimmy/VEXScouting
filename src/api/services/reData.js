@@ -67,8 +67,23 @@ const slimAward = (a) => ({
 });
 
 export function createReData(client = defaultClient) {
+  // The event mirror (mirror.js), asked first when attached. A null answer or
+  // an error falls back to the API.
+  let mirror = null;
+  async function fromMirror(name, ...args) {
+    if (!mirror) return null;
+    try {
+      return await mirror[name](...args);
+    } catch (err) {
+      console.warn(`[re-data] mirror ${name} failed, using the VEX API: ${err.message}`);
+      return null;
+    }
+  }
+
   /** RobotEvents team { id, number } for a team number, or null if unknown. */
-  function teamByNumber(teamNumber, matchType) {
+  async function teamByNumber(teamNumber, matchType) {
+    const local = await fromMirror('teamByNumber', teamNumber, matchType);
+    if (local) return local;
     const programId = PROGRAM_IDS[matchType] || 1;
     const number = String(teamNumber).toUpperCase();
     return client.get(`/teams?number[]=${encodeURIComponent(number)}&program[]=${programId}`, {
@@ -78,12 +93,16 @@ export function createReData(client = defaultClient) {
     });
   }
 
-  function event(eventId) {
+  async function event(eventId) {
+    const local = await fromMirror('event', eventId);
+    if (local) return local;
     return client.get(`/events/${encodeURIComponent(eventId)}`, { transform: slimEvent, ttl: EVENT_TTL });
   }
 
   /** Events of a team in a season, sorted by start. Also caches each event. */
   async function teamEvents(teamId, seasonId, { isCurrentSeason }) {
+    const local = await fromMirror('teamEvents', teamId, seasonId);
+    if (local) return local;
     const events = await client.get(`/teams/${teamId}/events?season[]=${seasonId}`, {
       all: true,
       transform: (items) => items.map(slimEvent),
@@ -121,7 +140,9 @@ export function createReData(client = defaultClient) {
   }
 
   /** Every award of a team in a season (one call instead of one per event). */
-  function teamSeasonAwards(teamId, seasonId, { isCurrentSeason }) {
+  async function teamSeasonAwards(teamId, seasonId, { isCurrentSeason }) {
+    const local = await fromMirror('teamSeasonAwards', teamId, seasonId);
+    if (local) return local;
     return client.get(`/teams/${teamId}/awards?season[]=${seasonId}`, {
       all: true,
       transform: (items) => items.map(slimAward),
@@ -185,6 +206,7 @@ export function createReData(client = defaultClient) {
   return {
     teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs,
     refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards,
+    attachMirror(m) { mirror = m; },
   };
 }
 
