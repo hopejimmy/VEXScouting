@@ -32,6 +32,10 @@ const EVENTS = {
     ev(1005, -20 * DAY, -20 * DAY),          // finished, gone from the API
   ],
   196: [ev(2001, -300 * DAY, -300 * DAY, [1], 196)],
+  205: [
+    ev(3001, -40 * DAY, 60 * DAY, [1], 205),   // a league: live for months
+    ev(3002, -HOUR, DAY, [1], 205),            // a weekend event, live now
+  ],
 };
 const team = (id, number) => ({ id, number, team_name: `T${number}`, organization: 'Org', grade: 'High School' });
 const routes = {};
@@ -185,6 +189,26 @@ test('later rounds: nothing is due right away; only what went stale is fetched a
   summary = await sync.tick();
   assert.equal(summary.lists, 1);
   assert.deepEqual(calls, ['/events?season[]=204']);
+});
+
+test('leagues (live for months) are refreshed far less often than weekend events', { skip }, async () => {
+  const { sync } = await setup({ current: { VRC: 205, VEXIQ: null } });
+  await sync.tick();
+  assert.equal((await rows(`SELECT COUNT(*)::int n FROM re_events WHERE results_synced_at IS NOT NULL`))[0].n, 2);
+
+  // 20 minutes on: the weekend event's results are due (every 15 min), the league's are not (every 2 h)
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '20 minutes',
+    awards_synced_at = now() - interval '20 minutes', teams_synced_at = now() - interval '20 minutes'`);
+  calls.length = 0;
+  await sync.tick();
+  assert.deepEqual(calls.sort(), ['/events/3002/divisions/1/matches', '/events/3002/divisions/1/rankings']);
+
+  // 3 hours on: the league's results are due; its awards (6 h) and teams (1 day) are not
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '3 hours',
+    awards_synced_at = now() - interval '3 hours', teams_synced_at = now() - interval '3 hours' WHERE id = 3001`);
+  calls.length = 0;
+  await sync.tick();
+  assert.deepEqual(calls.sort(), ['/events/3001/divisions/1/matches', '/events/3001/divisions/1/rankings']);
 });
 
 test('a round stops at its call budget; a failing event backs off', { skip }, async () => {
