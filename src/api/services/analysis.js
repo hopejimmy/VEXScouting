@@ -1,4 +1,5 @@
 import { re } from './reClient.js';
+import { isScoredMatch } from './reData.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
 import { ROBOTEVENTS_API_BASE as ROBOTEVENTS_BASE_URL } from '../config/robotevents.js';
@@ -156,6 +157,14 @@ function calculateEventStats(matches, teams) {
 
     // 4. Solve Ax = B
     // Using LU decomposition for stability
+    // mathjs does not reject a singular A (matches that cannot tell some teams
+    // apart, e.g. two teams only ever partnered with each other): it returns
+    // an arbitrary solution. Such an event gives no ratings.
+    const { U } = math.lup(A);
+    for (let i = 0; i < numTeams; i++) {
+        if (Math.abs(U[i][i]) < 1e-9) return {};
+    }
+
     let oprResult, dprResult, ccwmResult;
     try {
         oprResult = math.lusolve(A, B_opr);
@@ -213,82 +222,68 @@ export async function processEvent(pool, event, apiKey, logFn = console.log) {
         matches = matches.concat(divMatches);
     }
 
-    // Filter for only 'scored' matches to ensure we only use valid data
-    // API sometimes returns scored: false even if scores exist, so checks scores directly
-    const scoredMatches = matches.filter(m =>
-        m.scored ||
-        (m.alliances &&
-            m.alliances.length === 2 &&
-            m.alliances[0].score !== null &&
-            m.alliances[1].score !== null &&
-            (m.alliances[0].score > 0 || m.alliances[1].score > 0 || m.started))
-    );
+    const saved = await saveEventStats(pool, {
+        sku,
+        seasonId: eventDetails.season?.id ?? event.season?.id ?? null,
+        start: eventDetails.start ?? event.start ?? null,
+    }, matches);
+    logFn(saved
+        ? `Successfully processed event ${sku}: Stats saved for ${saved} teams.`
+        : `No usable scored matches for ${sku}`);
+}
 
-    if (scoredMatches.length === 0) {
-        logFn(`No scored matches found for ${sku}`);
-        return;
-    }
+/** Matches that have been played (the API sometimes leaves scored false). */
+function scoredOnly(matches) {
+    return matches.filter(m => isScoredMatch(m) && m.alliances?.length === 2);
+}
 
-    // 2. Identify all teams
+/**
+ * Compute a VRC event's per-team OPR/DPR/CCWM and win/loss/tie from its
+ * matches (all divisions) and store them in team_event_stats, with the event
+ * (and its season) in events. Only teams that played a scored match get a row.
+ * Saves nothing when no match was scored or the ratings cannot be solved
+ * (too few matches to tell teams apart), so a half-known event never stores
+ * zeros. Returns the number of teams stored.
+ */
+export async function saveEventStats(pool, { sku, seasonId = null, start = null }, matches) {
+    const scoredMatches = scoredOnly(matches).filter(m =>
+        m.alliances.every(a => (a.teams || []).every(t => t.team?.name)));
+    if (scoredMatches.length === 0) return 0;
+
+    // 1. Teams that played
     const teamSet = new Set();
-    matches.forEach(m => {
-        if (!m.alliances) return;
-        m.alliances.forEach(a => {
-            if (a.teams) a.teams.forEach(t => teamSet.add(t.team.name));
-        });
-    });
+    scoredMatches.forEach(m => m.alliances.forEach(a => (a.teams || []).forEach(t => teamSet.add(t.team.name))));
     const teamList = Array.from(teamSet);
 
-    // 3. Calculate Advanced Stats (OPR/DPR/CCWM)
+    // 2. Advanced stats (OPR/DPR/CCWM)
     const computedStats = calculateEventStats(scoredMatches, teamList);
+    if (Object.keys(computedStats).length === 0) return 0;
 
-    // 4. Calculate Basic Stats (Win/Loss/Tie)
+    // 3. Basic stats (win/loss/tie)
     const basicStats = {};
     teamList.forEach(t => basicStats[t] = { wins: 0, losses: 0, ties: 0 });
-
     scoredMatches.forEach(m => {
-        const redAlliance = m.alliances.find(a => a.color === 'red');
-        const blueAlliance = m.alliances.find(a => a.color === 'blue');
-
-        // Skip malformed matches
-        if (!redAlliance || !blueAlliance) return;
-
-        const redScore = redAlliance.score;
-        const blueScore = blueAlliance.score;
-
-        let redResult = 'tie';
-        if (redScore > blueScore) redResult = 'win';
-        if (blueScore > redScore) redResult = 'loss';
-
-        // Red teams
-        if (redAlliance.teams) {
-            redAlliance.teams.forEach(t => {
-                // Ensure name exists
-                if (t.team && t.team.name && basicStats[t.team.name]) {
-                    if (redResult === 'win') basicStats[t.team.name].wins++;
-                    else if (redResult === 'loss') basicStats[t.team.name].losses++;
-                    else basicStats[t.team.name].ties++;
-                }
-            });
-        }
-
-        // Blue teams
-        if (blueAlliance.teams) {
-            blueAlliance.teams.forEach(t => {
-                if (t.team && t.team.name && basicStats[t.team.name]) {
-                    if (redResult === 'loss') basicStats[t.team.name].wins++; // Blue wins if Red loses
-                    else if (redResult === 'win') basicStats[t.team.name].losses++;
-                    else basicStats[t.team.name].ties++;
-                }
-            });
-        }
+        const red = m.alliances.find(a => a.color === 'red');
+        const blue = m.alliances.find(a => a.color === 'blue');
+        if (!red || !blue) return;
+        const redResult = red.score > blue.score ? 'win' : blue.score > red.score ? 'loss' : 'tie';
+        const blueResult = redResult === 'win' ? 'loss' : redResult === 'loss' ? 'win' : 'tie';
+        const count = (teams, result) => (teams || []).forEach(t => {
+            const b = basicStats[t.team.name];
+            if (result === 'win') b.wins++;
+            else if (result === 'loss') b.losses++;
+            else b.ties++;
+        });
+        count(red.teams, redResult);
+        count(blue.teams, blueResult);
     });
 
-    // 5. Save to Database
+    // 4. Save: the event's rows are replaced, so teams from an earlier, partial
+    // save (or zero rows the old ingest wrote for unplayed teams) do not stay.
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-
+        await client.query('DELETE FROM team_event_stats WHERE sku = $1', [sku]);
         // Record the event with its season: performance scores only count
         // the events of the season asked for.
         await client.query(`
@@ -297,36 +292,25 @@ export async function processEvent(pool, event, apiKey, logFn = console.log) {
             ON CONFLICT (sku) DO UPDATE SET processed = true, last_updated = CURRENT_TIMESTAMP,
                 seasonid = COALESCE(EXCLUDED.seasonid, events.seasonid),
                 start_date = COALESCE(EXCLUDED.start_date, events.start_date)
-        `, [sku, eventDetails.season?.id ?? event.season?.id ?? null, eventDetails.start ?? event.start ?? null]);
+        `, [sku, seasonId, start]);
 
-        // Bulk upsert stats
         for (const team of teamList) {
             const comp = computedStats[team] || { opr: 0, dpr: 0, ccwm: 0 };
             const basic = basicStats[team];
             const totalMatches = basic.wins + basic.losses + basic.ties;
             const winRate = totalMatches > 0 ? (basic.wins / totalMatches) : 0;
-
             await client.query(`
-                INSERT INTO team_event_stats 
+                INSERT INTO team_event_stats
                 (team_number, sku, opr, dpr, ccwm, win_rate, wins, losses, ties)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 ON CONFLICT (team_number, sku) DO UPDATE SET
-                opr = EXCLUDED.opr,
-                dpr = EXCLUDED.dpr,
-                ccwm = EXCLUDED.ccwm,
-                win_rate = EXCLUDED.win_rate,
-                wins = EXCLUDED.wins,
-                losses = EXCLUDED.losses,
-                ties = EXCLUDED.ties
-            `, [
-                team, sku,
-                comp.opr, comp.dpr, comp.ccwm,
-                winRate, basic.wins, basic.losses, basic.ties
-            ]);
+                opr = EXCLUDED.opr, dpr = EXCLUDED.dpr, ccwm = EXCLUDED.ccwm,
+                win_rate = EXCLUDED.win_rate, wins = EXCLUDED.wins,
+                losses = EXCLUDED.losses, ties = EXCLUDED.ties
+            `, [team, sku, comp.opr, comp.dpr, comp.ccwm, winRate, basic.wins, basic.losses, basic.ties]);
         }
-
         await client.query('COMMIT');
-        logFn(`Successfully processed event ${sku}: Stats saved for ${teamList.length} teams.`);
+        return teamList.length;
     } catch (e) {
         await client.query('ROLLBACK');
         throw e;
@@ -582,5 +566,40 @@ export async function backfillEventSeasons(pool, lookup, { batch = 50, logFn = c
   }
   const result = { fromMirror: fromMirror.rowCount, fromApi, unknown: rows.length - fromApi };
   if (fromMirror.rowCount || rows.length) logFn(`[event-seasons] backfill ${JSON.stringify(result)}`);
+  return result;
+}
+
+/**
+ * Team ratings for finished mirrored VRC events whose results the event sync
+ * fetched before it computed them (services/eventSync.js onResults), latest
+ * first. Live events are left to onResults, which sees them within 15 min.
+ * `divisionMatches(eventId, divisionId)` reads the matches the sync stored
+ * (reData.divisionMatches: from the cache, so no API calls for finished
+ * events). Also redoes events whose stored ratings are older than their last
+ * results (e.g. the hook failed at the final sync, leaving mid-event ratings).
+ * Events that went 404 are left out: their matches were never kept for good.
+ * Events up to date are skipped, so it is safe on every start.
+ */
+export async function backfillEventStats(pool, divisionMatches, { logFn = console.log } = {}) {
+  const { rows } = await pool.query(`
+    SELECT r.body FROM re_events r
+    WHERE r.program = 'VRC' AND r.results_synced_at IS NOT NULL AND r.final_at IS NOT NULL
+      AND COALESCE(r.last_error, '') NOT LIKE '404:%'
+      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.sku = r.body->>'sku' AND e.processed
+                        AND e.last_updated >= r.results_synced_at)
+    ORDER BY r.start_at DESC`);
+  const result = { events: rows.length, saved: 0, noStats: 0, failed: 0 };
+  for (const { body: ev } of rows) {
+    try {
+      let matches = [];
+      for (const d of ev.divisions || []) matches = matches.concat(await divisionMatches(ev.id, d.id));
+      const teams = await saveEventStats(pool, { sku: ev.sku, seasonId: ev.season?.id ?? null, start: ev.start ?? null }, matches);
+      if (teams) result.saved++; else result.noStats++;
+    } catch (err) {
+      result.failed++;
+      logFn(`[event-stats] event ${ev.id}: ${err.message}`);
+    }
+  }
+  if (rows.length) logFn(`[event-stats] backfill ${JSON.stringify(result)}`);
   return result;
 }

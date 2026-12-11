@@ -12,7 +12,10 @@
 // A tick runs every minute. It refreshes the season event lists that are due,
 // then syncs the most urgent due events until it has made `budget` background
 // API calls. What is due depends on the event's phase (as in reData.eventPhase):
-//   finished  one final sync (teams, results, awards), then never again
+//   finished  one final sync (teams, results, awards), then never again --
+//             except results still missing then (no scored match): fetched
+//             again weekly until a month after the event, as some events
+//             upload their results days late
 //   live      results every 15 min, awards every 30 min, teams every hour;
 //             leagues (live for months) every 2 h, 6 h and daily
 //   upcoming  teams hourly if it starts within 7 days, daily within 30 days,
@@ -21,10 +24,14 @@
 // from the admin page is listed once; its events are all finished, so each
 // gets its final sync and nothing more.
 //
+// After an event's results are synced, `onResults(ev, program, matches)` gets
+// all its matches (every division), e.g. to compute team ratings from them.
+// A failure there is logged and does not fail the sync.
+//
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
-import { reData as defaultData } from './reData.js';
+import { reData as defaultData, isScoredMatch } from './reData.js';
 import { re as defaultClient } from './reClient.js';
 
 export const SYNC_PROGRAMS = ['VRC', 'VEXIQ'];
@@ -46,25 +53,39 @@ export const RULES = {
   monthTeams: '1 day',     // starts within 30 days
   laterTeams: '7 days',
   currentList: '1 hour',
+  // A finished event without a scored match is asked again this often,
+  // until this long after its end.
+  lateResults: '7 days',
+  lateUntil: '31 days',
 };
+
+const countScored = (matches) => matches.filter(isScoredMatch).length;
 
 const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
 const FIRST_RETRY_MS = 5 * 60 * 1000;
 
 // Due work, most urgent first: live events (stalest results first), events
-// starting within 7 days, finished events (latest first), later events.
+// starting within 7 days, finished events (latest first), later events, and
+// last the weekly re-check of finished events still without results ("late").
+// scored_matches is NULL for events whose results were synced before it was
+// kept; those are re-checked once too.
 const DUE_EVENTS_SQL = `
   WITH e AS (
     SELECT id, program, body, start_at, teams_synced_at, results_synced_at, awards_synced_at,
            CASE WHEN now() > COALESCE(end_at, start_at) + $1::interval THEN 'finished'
                 WHEN now() >= start_at - $2::interval THEN 'live'
                 ELSE 'upcoming' END AS phase,
-           COALESCE(end_at, start_at) - start_at > $13::interval AS long
+           COALESCE(end_at, start_at) - start_at > $13::interval AS long,
+           final_at IS NOT NULL AS late
       FROM re_events
-     WHERE final_at IS NULL AND (retry_after IS NULL OR retry_after <= now())
+     WHERE (final_at IS NULL
+            OR (COALESCE(scored_matches, 0) = 0 AND results_synced_at < now() - $14::interval
+                AND COALESCE(end_at, start_at) > now() - $15::interval
+                AND COALESCE(last_error, '') NOT LIKE '404:%'))
+       AND (retry_after IS NULL OR retry_after <= now())
   ), d AS (
     SELECT e.*,
-      CASE phase
+      CASE WHEN late THEN false ELSE CASE phase
         WHEN 'finished' THEN true
         WHEN 'live' THEN teams_synced_at IS NULL
           OR teams_synced_at < now() - CASE WHEN long THEN $12::interval ELSE $5::interval END
@@ -72,16 +93,17 @@ const DUE_EVENTS_SQL = `
           CASE WHEN start_at < now() + interval '7 days' THEN $6::interval
                WHEN start_at < now() + interval '30 days' THEN $7::interval
                ELSE $8::interval END
-      END AS teams_due,
+      END END AS teams_due,
       phase = 'finished' OR (phase = 'live' AND (results_synced_at IS NULL
         OR results_synced_at < now() - CASE WHEN long THEN $10::interval ELSE $3::interval END)) AS results_due,
-      phase = 'finished' OR (phase = 'live' AND (awards_synced_at IS NULL
-        OR awards_synced_at < now() - CASE WHEN long THEN $11::interval ELSE $4::interval END)) AS awards_due
+      NOT late AND (phase = 'finished' OR (phase = 'live' AND (awards_synced_at IS NULL
+        OR awards_synced_at < now() - CASE WHEN long THEN $11::interval ELSE $4::interval END))) AS awards_due
     FROM e
   )
   SELECT id, program, body, phase, teams_due, results_due, awards_due FROM d
    WHERE teams_due OR results_due OR awards_due
-   ORDER BY CASE WHEN phase = 'live' THEN 1
+   ORDER BY CASE WHEN late THEN 5
+                 WHEN phase = 'live' THEN 1
                  WHEN phase = 'upcoming' AND start_at < now() + interval '7 days' THEN 2
                  WHEN phase = 'finished' THEN 3 ELSE 4 END,
             CASE WHEN phase = 'live' THEN results_synced_at END ASC NULLS FIRST,
@@ -96,7 +118,7 @@ const DUE_EVENTS_SQL = `
  * @param currentSeasons  async () => ({ VRC: seasonId|null, VEXIQ: seasonId|null })
  * @param budget          background API calls per tick
  */
-export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000 }) {
+export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null }) {
   const state = { enabled: false, running: false, lastTick: null, ticks: 0 };
   let timer = null;
 
@@ -125,6 +147,8 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
       last_error TEXT,
       retry_after TIMESTAMPTZ)`);
     await pool.query('CREATE INDEX IF NOT EXISTS re_events_season ON re_events (season_id)');
+    // Scored matches found at the last results sync (late results re-check)
+    await pool.query('ALTER TABLE re_events ADD COLUMN IF NOT EXISTS scored_matches INTEGER');
     await pool.query(`CREATE TABLE IF NOT EXISTS re_event_teams (
       event_id INTEGER NOT NULL,
       team_id INTEGER NOT NULL,
@@ -239,8 +263,17 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     try {
       if (row.teams_due) await storeTeams(ev.id, row.program, await data.refreshEventTeams(ev));
       if (row.results_due) {
-        for (const d of ev.divisions || []) await data.refreshDivisionResults(ev, d.id);
-        await pool.query('UPDATE re_events SET results_synced_at = now() WHERE id = $1', [ev.id]);
+        let matches = [];
+        for (const d of ev.divisions || []) matches = matches.concat((await data.refreshDivisionResults(ev, d.id)).matches);
+        await pool.query('UPDATE re_events SET results_synced_at = now(), scored_matches = $2 WHERE id = $1',
+          [ev.id, countScored(matches)]);
+        if (onResults) {
+          try {
+            await onResults(ev, row.program, matches);
+          } catch (err) {
+            console.warn(`[event-sync] event ${ev.id}: results hook failed: ${err.message}`);
+          }
+        }
       }
       if (row.awards_due) await storeAwards(ev.id, await data.refreshEventAwards(ev));
       await pool.query(
@@ -296,14 +329,20 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         summary.lists++;
       }
 
+      const syncedThisRound = new Set();
       while (summary.stoppedBy === 'done' && used() < budget) {
         const { rows } = await pool.query(DUE_EVENTS_SQL, [
           RULES.finalAfter, RULES.liveBefore, RULES.liveResults, RULES.liveAwards,
           RULES.liveTeams, RULES.soonTeams, RULES.monthTeams, RULES.laterTeams, 50,
-          RULES.longResults, RULES.longAwards, RULES.longTeams, RULES.longEvent]);
-        if (!rows.length) break;
-        for (const row of rows) {
+          RULES.longResults, RULES.longAwards, RULES.longTeams, RULES.longEvent,
+          RULES.lateResults, RULES.lateUntil]);
+        // An event is synced at most once a round: one still due right after
+        // its sync would otherwise be picked again until the budget is gone.
+        const fresh = rows.filter(r => !syncedThisRound.has(r.id));
+        if (!fresh.length) break;
+        for (const row of fresh) {
           if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
+          syncedThisRound.add(row.id);
           const result = await syncEvent(row);
           summary.events++;
           if (result === 'error') summary.errors++;

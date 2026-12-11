@@ -89,7 +89,7 @@ after(async () => { if (pool) await pool.end(); });
 
 const rows = async (sql, params) => (await pool.query(sql, params)).rows;
 
-async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null } } = {}) {
+async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null } = {}) {
   for (const t of ['re_cache', 're_events', 're_event_teams', 're_event_awards', 're_sync_seasons']) {
     await pool.query(`DROP TABLE IF EXISTS ${t}`);
   }
@@ -99,7 +99,7 @@ async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null } } = {}
   client.attachPool(pool);
   await client.ensureSchema();
   const data = createReData(client);
-  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget });
+  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults });
   await sync.ensureSchema();
   return { client, data, sync };
 }
@@ -166,6 +166,23 @@ test('first round: lists the season and syncs each event by its phase, live firs
   routes['/events/1002/divisions/2/rankings'] = [{ rank: 1, team: { id: 10021, name: '1002a' }, wins: 3 }];
 });
 
+test('onResults gets every synced event\'s matches, all divisions; a failing hook does not fail the sync', { skip }, async () => {
+  const seen = [];
+  const { sync } = await setup({
+    onResults: async (ev, program, matches) => {
+      seen.push({ id: ev.id, program, matches: matches.map(m => m.id) });
+      if (ev.id === 1001) throw new Error('boom');
+    },
+  });
+  await sync.tick();
+  assert.deepEqual(seen.sort((a, b) => a.id - b.id), [
+    { id: 1001, program: 'VRC', matches: [1001001] },
+    { id: 1002, program: 'VRC', matches: [1002001, 1002002] },   // both divisions
+  ]);
+  const [r] = await rows('SELECT final_at IS NOT NULL AS final, last_error FROM re_events WHERE id = 1001');
+  assert.deepEqual(r, { final: true, last_error: null });
+});
+
 test('later rounds: nothing is due right away; only what went stale is fetched again', { skip }, async () => {
   const { sync } = await setup();
   await sync.tick();
@@ -193,6 +210,63 @@ test('later rounds: nothing is due right away; only what went stale is fetched a
   summary = await sync.tick();
   assert.equal(summary.lists, 1);
   assert.deepEqual(calls, ['/events?season[]=204']);
+});
+
+test('a finished event without results is asked again weekly for a month, results only', { skip }, async () => {
+  const seen = [];
+  const { sync } = await setup({ onResults: async (ev, program, matches) => { seen.push([ev.id, matches.length]); } });
+  await sync.tick();
+  // Fixture matches are unplayed: 1001 is final with no scored match
+  assert.deepEqual(await rows('SELECT scored_matches, final_at IS NOT NULL AS final FROM re_events WHERE id = 1001'),
+    [{ scored_matches: 0, final: true }]);
+
+  // Not before a week has passed
+  calls.length = 0;
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '6 days' WHERE id = 1001`);
+  assert.equal((await sync.tick()).events, 0);
+
+  // A week later: results again, not teams or awards; still nothing scored
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+  seen.length = 0;
+  let summary = await sync.tick();
+  assert.equal(summary.events, 1);
+  assert.deepEqual(calls, ['/events/1001/divisions/1/rankings', '/events/1001/divisions/1/matches']);
+  assert.deepEqual(seen, [[1001, 1]]);
+
+  // The results arrive: the next re-check stores them, then no more re-checks
+  const saved = routes['/events/1001/divisions/1/matches'];
+  routes['/events/1001/divisions/1/matches'] = [{ id: 1, name: 'Q1', scored: true,
+    alliances: [{ color: 'red', score: 30, teams: [] }, { color: 'blue', score: 20, teams: [] }] }];
+  try {
+    await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+    await sync.tick();
+    assert.equal((await rows('SELECT scored_matches FROM re_events WHERE id = 1001'))[0].scored_matches, 1);
+    calls.length = 0;
+    await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+    assert.equal((await sync.tick()).events, 0);
+  } finally {
+    routes['/events/1001/divisions/1/matches'] = saved;
+  }
+
+  // Over a month after the end: given up
+  await pool.query(`UPDATE re_events SET scored_matches = 0, results_synced_at = now() - interval '8 days',
+    end_at = now() - interval '32 days' WHERE id = 1001`);
+  assert.equal((await sync.tick()).events, 0);
+});
+
+test('a late re-check that finds the event gone (404) asks once, then never again', { skip }, async () => {
+  const { sync } = await setup({ budget: 60 });
+  await sync.tick();
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+  failing = { '/events/1001/': 404 };
+  calls.length = 0;
+  const summary = await sync.tick();
+  assert.equal(summary.events, 1, 'synced once, not again and again until the budget is gone');
+  assert.equal(calls.length, 1);
+  assert.match((await rows('SELECT last_error FROM re_events WHERE id = 1001'))[0].last_error, /^404/);
+  calls.length = 0;
+  assert.equal((await sync.tick()).events, 0);
+  assert.equal(calls.length, 0);
 });
 
 test('leagues (live for months) are refreshed far less often than weekend events', { skip }, async () => {

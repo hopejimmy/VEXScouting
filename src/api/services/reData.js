@@ -40,6 +40,14 @@ function slimEvent(e) {
   };
 }
 
+/**
+ * Whether a match has been played: scored, or with a score entered (the API
+ * sometimes leaves scored false). A match in progress (started, 0-0) is not.
+ */
+export function isScoredMatch(m) {
+  return !!m && (m.scored === true || (m.alliances || []).some(a => a.score > 0));
+}
+
 function slimMatch(m) {
   return {
     id: m.id, name: m.name, round: m.round, instance: m.instance, matchnum: m.matchnum,
@@ -112,12 +120,13 @@ export function createReData(client = defaultClient) {
     return events;
   }
 
-  async function divisionMatches(eventId, divisionId) {
+  async function divisionMatches(eventId, divisionId, { priority = 'user' } = {}) {
     const ev = await event(eventId);
     return client.get(`/events/${encodeURIComponent(eventId)}/divisions/${encodeURIComponent(divisionId)}/matches`, {
       all: true,
       transform: (items) => items.map(slimMatch),
       ttl: () => RESULTS_TTL(ev),
+      priority,
     });
   }
 

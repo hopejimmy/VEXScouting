@@ -6,7 +6,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons } from './analysis.js';
+import { getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, saveEventStats, backfillEventStats } from './analysis.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -25,7 +25,8 @@ before(async () => {
     ccwm FLOAT, win_rate FLOAT, wins INTEGER, losses INTEGER, ties INTEGER, PRIMARY KEY (team_number, sku))`);
   await pool.query(`CREATE TABLE skills_standings (teamNumber TEXT, matchType TEXT, seasonId INTEGER, score INTEGER)`);
   await pool.query(`CREATE TABLE re_events (id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL,
-    program TEXT NOT NULL, start_at TIMESTAMPTZ, body JSONB NOT NULL)`);
+    program TEXT NOT NULL, start_at TIMESTAMPTZ, body JSONB NOT NULL,
+    results_synced_at TIMESTAMPTZ, final_at TIMESTAMPTZ, last_error TEXT)`);
 });
 
 after(async () => { if (pool) await pool.end(); });
@@ -120,4 +121,109 @@ test('backfill takes seasons from the mirror, then the API', { skip }, async () 
   asked.length = 0;
   assert.deepEqual(await backfillEventSeasons(pool, lookup, { logFn: () => {} }), { fromMirror: 0, fromApi: 0, unknown: 1 });
   assert.deepEqual(asked, [['RE-GONE']]);
+});
+
+// ---- ratings from an event's matches --------------------------------------------
+// Four teams, each pair partnered once; scores are exactly the sum of OPRs
+// 1A=40, 2B=30, 3C=20, 4D=10, so the solve is exact.
+const side = (color, score, teams) => ({ color, score, teams: teams.map(name => ({ team: { id: 1, name }, sitting: false })) });
+const match = (id, red, redScore, blue, blueScore, scored = true) =>
+  ({ id, scored, started: scored ? '2026-12-01T10:00:00Z' : null, alliances: [side('red', redScore, red), side('blue', blueScore, blue)] });
+const MATCHES = [
+  match(1, ['1A', '2B'], 70, ['3C', '4D'], 30),
+  match(2, ['1A', '3C'], 60, ['2B', '4D'], 40),
+  match(3, ['1A', '4D'], 50, ['2B', '3C'], 50),
+  match(4, ['1A', '5E'], 0, ['2B', '3C'], 0, false),   // not played yet
+];
+
+test('saveEventStats: ratings and records of the teams that played, with the event\'s season', { skip }, async () => {
+  const n = await saveEventStats(pool, { sku: 'VE-V5-26-1', seasonId: CUR, start: '2026-12-01T00:00:00Z' }, MATCHES);
+  assert.equal(n, 4, '5E has not played');
+  const stats = Object.fromEntries((await pool.query('SELECT * FROM team_event_stats')).rows.map(r => [r.team_number, r]));
+  assert.deepEqual(Object.keys(stats).sort(), ['1A', '2B', '3C', '4D']);
+  assert.equal(stats['1A'].opr, 40);
+  assert.equal(stats['4D'].opr, 10);
+  assert.deepEqual([stats['1A'].wins, stats['1A'].losses, stats['1A'].ties], [2, 0, 1]);
+  assert.ok(Math.abs(stats['1A'].win_rate - 2 / 3) < 1e-9);
+  assert.equal(stats['4D'].win_rate, 0);
+  const [ev] = (await pool.query('SELECT seasonid, processed, start_date FROM events')).rows;
+  assert.equal(ev.seasonid, CUR);
+  assert.equal(ev.processed, true);
+  assert.ok(ev.start_date);
+
+  // Stored again with more matches: rows updated in place
+  await saveEventStats(pool, { sku: 'VE-V5-26-1', seasonId: CUR }, [...MATCHES, match(5, ['1A', '2B'], 70, ['3C', '4D'], 30)]);
+  const [a] = (await pool.query(`SELECT wins FROM team_event_stats WHERE team_number = '1A'`)).rows;
+  assert.equal(a.wins, 3);
+  assert.equal((await pool.query('SELECT seasonid FROM events')).rows[0].seasonid, CUR, 'season kept');
+});
+
+test('saveEventStats: nothing stored without scored matches or when ratings cannot be solved', { skip }, async () => {
+  assert.equal(await saveEventStats(pool, { sku: 'E-NONE', seasonId: CUR }, [MATCHES[3]]), 0);
+  // One match: four teams cannot be told apart
+  assert.equal(await saveEventStats(pool, { sku: 'E-ONE', seasonId: CUR }, [MATCHES[0]]), 0);
+  assert.equal((await pool.query('SELECT COUNT(*)::int n FROM events')).rows[0].n, 0);
+  assert.equal((await pool.query('SELECT COUNT(*)::int n FROM team_event_stats')).rows[0].n, 0);
+});
+
+test('backfillEventStats: finished synced VRC events not yet analysed, from stored matches', { skip }, async () => {
+  const body = (id, sku, divisions = [1]) => JSON.stringify({ id, sku, start: '2026-11-01T00:00:00Z', season: { id: CUR }, divisions: divisions.map(d => ({ id: d })) });
+  const add = (id, program, sku, { synced = true, final = true, divisions } = {}) => pool.query(
+    `INSERT INTO re_events (id, season_id, program, start_at, body, results_synced_at, final_at)
+     VALUES ($1, $2, $3, now(), $4, $5, $6)`,
+    [id, CUR, program, body(id, sku, divisions), synced ? new Date() : null, final ? new Date() : null]);
+  await add(1, 'VRC', 'RE-A', { divisions: [1, 2] });       // two divisions -> analysed
+  await add(2, 'VRC', 'RE-DONE');                          // already analysed
+  await add(3, 'VEXIQ', 'RE-IQ');                          // not VRC
+  await add(4, 'VRC', 'RE-LIVE', { final: false });        // live: left to the sync
+  await add(5, 'VRC', 'RE-NOSYNC', { synced: false });     // results never fetched
+  await add(6, 'VRC', 'RE-EMPTY');                         // no scored matches
+  await add(7, 'VRC', 'RE-ERR');                           // matches unreadable
+  await event('RE-DONE', CUR);
+  await pool.query(`UPDATE events SET last_updated = now() + interval '1 minute' WHERE sku = 'RE-DONE'`);
+
+  const asked = [];
+  const divisionMatches = async (eventId, divisionId) => {
+    asked.push(`${eventId}/${divisionId}`);
+    if (eventId === 7) throw new Error('no matches');
+    if (eventId === 1) return divisionId === 1 ? MATCHES.slice(0, 2) : MATCHES.slice(2);
+    return [];
+  };
+  const result = await backfillEventStats(pool, divisionMatches, { logFn: () => {} });
+  assert.deepEqual(result, { events: 3, saved: 1, noStats: 1, failed: 1 });
+  assert.deepEqual(asked.sort(), ['1/1', '1/2', '6/1', '7/1']);
+  const [ev] = (await pool.query(`SELECT seasonid, processed FROM events WHERE sku = 'RE-A'`)).rows;
+  assert.deepEqual(ev, { seasonid: CUR, processed: true });
+  assert.equal((await pool.query(`SELECT COUNT(*)::int n FROM team_event_stats WHERE sku = 'RE-A'`)).rows[0].n, 4);
+
+  // Strength now comes from it
+  const [perf] = await getTeamPerformanceV2(pool, ['1A'], CUR);
+  assert.equal(perf.n, 1);
+});
+
+test('saveEventStats: a re-save replaces the event\'s rows; a match in progress (0-0) is not a tie', { skip }, async () => {
+  // Rows from an earlier save (or the old ingest) for a team not in the final data
+  await stat('9Z', 'VE-V5-26-2', { ccwm: 0, winRate: 0 });
+  const inProgress = { ...match(9, ['1A', '2B'], 0, ['3C', '4D'], 0), scored: false };
+  await saveEventStats(pool, { sku: 'VE-V5-26-2', seasonId: CUR }, [...MATCHES.slice(0, 3), inProgress]);
+  const rows = (await pool.query(`SELECT team_number, wins, losses, ties FROM team_event_stats WHERE sku = 'VE-V5-26-2' ORDER BY 1`)).rows;
+  assert.deepEqual(rows.map(r => r.team_number), ['1A', '2B', '3C', '4D'], '9Z removed');
+  assert.deepEqual([rows[0].wins, rows[0].losses, rows[0].ties], [2, 0, 1], 'in-progress match not counted');
+});
+
+test('backfillEventStats: redoes ratings older than the results; leaves out events gone (404)', { skip }, async () => {
+  const body = (id, sku) => JSON.stringify({ id, sku, season: { id: CUR }, divisions: [{ id: 1 }] });
+  const add = (id, sku, lastError = null) => pool.query(
+    `INSERT INTO re_events (id, season_id, program, start_at, body, results_synced_at, final_at, last_error)
+     VALUES ($1, $2, 'VRC', now(), $3, now(), now(), $4)`, [id, CUR, body(id, sku), lastError]);
+  await add(1, 'RE-STALE');                 // rated mid-event, final results came after
+  await add(2, 'RE-FRESH');                 // rated after its last results
+  await add(3, 'RE-GONE', '404: gone');     // went 404 after a live results sync
+  await pool.query(`INSERT INTO events (sku, seasonid, processed, last_updated) VALUES
+    ('RE-STALE', $1, true, now() - interval '1 hour'), ('RE-FRESH', $1, true, now() + interval '1 minute')`, [CUR]);
+
+  const asked = [];
+  const result = await backfillEventStats(pool, async (eventId) => { asked.push(eventId); return MATCHES; }, { logFn: () => {} });
+  assert.deepEqual(asked, [1]);
+  assert.deepEqual(result, { events: 1, saved: 1, noStats: 0, failed: 0 });
 });

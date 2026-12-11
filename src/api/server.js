@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons } from './services/analysis.js';
+import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, backfillEventStats, saveEventStats } from './services/analysis.js';
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimiter.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
@@ -649,6 +649,10 @@ async function initializeDatabase() {
         VEXIQ: await getCurrentSeasonId(pool, 41),
       }),
       budget: Number(process.env.EVENT_SYNC_BUDGET || 60),
+      // VRC team ratings (strength scores) from every synced event's results
+      onResults: (ev, program, matches) => program === 'VRC'
+        ? saveEventStats(pool, { sku: ev.sku, seasonId: ev.season?.id ?? null, start: ev.start ?? null }, matches)
+        : null,
     });
     await eventSync.ensureSchema();
 
@@ -1164,8 +1168,13 @@ async function startServer() {
 
       // Season of analysed events stored before it was kept (one-off; strength
       // scores count only the events of the season asked for)
+      // then ratings of events synced before the sync computed them (from the
+      // cache, no API calls)
       backfillEventSeasons(pool, reData.eventsBySku)
-        .catch(err => console.error('[event-seasons] backfill failed:', err.message));
+        .catch(err => console.error('[event-seasons] backfill failed:', err.message))
+        .then(() => backfillEventStats(pool, (eventId, divisionId) =>
+          reData.divisionMatches(eventId, divisionId, { priority: 'background' })))
+        .catch(err => console.error('[event-stats] backfill failed:', err.message));
 
       // Mirror current-season events in the background (EVENT_SYNC=off disables it)
       if (process.env.EVENT_SYNC === 'off') {
