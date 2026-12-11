@@ -181,6 +181,13 @@ export function createReData(client = defaultClient) {
     return (await client.list(`/events?season[]=${encodeURIComponent(seasonId)}`, BG)).map(slimEvent);
   }
 
+  /** Events with the given SKUs (slim; unknown SKUs are left out). */
+  async function eventsBySku(skus) {
+    if (!skus.length) return [];
+    const query = skus.map(s => `sku[]=${encodeURIComponent(s)}`).join('&');
+    return (await client.list(`/events?${query}`, BG)).map(slimEvent);
+  }
+
   /** Teams of an event (slim). `ev` is the event's slim details. */
   async function refreshEventTeams(ev) {
     const teams = (await client.list(`/events/${ev.id}/teams`, BG)).map(slimEventTeam);
@@ -205,7 +212,7 @@ export function createReData(client = defaultClient) {
 
   return {
     teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs,
-    refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards,
+    refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards, eventsBySku,
     attachMirror(m) { mirror = m; },
   };
 }
