@@ -1,7 +1,7 @@
 'use client';
 
 import Image from 'next/image';
-import { Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn } from 'lucide-react';
+import { Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -59,6 +59,15 @@ export function Header() {
       permission: null, // Always visible - no login required
     },
     {
+      icon: BookOpen,
+      label: 'Guide',
+      path: '/guide',
+      count: 0,
+      permission: null,
+      // No room on phones; the footer and the home page link to it
+      hideOnPhone: true,
+    },
+    {
       icon: Upload,
       label: 'Upload',
       path: '/upload',
@@ -108,7 +117,7 @@ export function Header() {
             <nav className="flex items-center space-x-2">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
-                const isActive = pathname === item.path;
+                const isActive = item.path === '/' ? pathname === '/' : pathname.startsWith(item.path);
                 
                 return (
                   <Button
@@ -116,7 +125,7 @@ export function Header() {
                     variant={isActive ? "default" : "ghost"}
                     size="sm"
                     onClick={() => router.push(item.path)}
-                    className={`relative flex items-center space-x-2 ${
+                    className={`relative ${'hideOnPhone' in item && item.hideOnPhone ? 'hidden sm:flex' : 'flex'} items-center space-x-2 ${
                       isActive 
                         ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white' 
                         : 'text-gray-600 hover:text-gray-900'

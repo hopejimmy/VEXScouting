@@ -42,6 +42,11 @@ export function Footer() {
                   Team Search
                 </a>
               </li>
+              <li>
+                <a href="/guide" className="hover:text-blue-600 transition-colors">
+                  User Guide
+                </a>
+              </li>
             </ul>
           </div>
 
