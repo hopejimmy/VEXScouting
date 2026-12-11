@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Calendar, MapPin, Trophy, TrendingUp, Users, Download, Tag } from 'lucide-react';
+import { ArrowLeft, Trophy, TrendingUp, Users, Download, Tag } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useEventRankings } from '@/hooks/useEventRankings';
 import { useSkillsSeasons, skillsSeasonLabel } from '@/hooks/useSkillsSeasons';
-import { RankingsTable } from '@/components/event-rankings/RankingsTable';
+import { RankingsTable, sortRankings, rankOf, type RankBy } from '@/components/event-rankings/RankingsTable';
 import { Header } from '@/components/navigation/Header';
 import { timeAgo } from '@/lib/timeAgo';
 
@@ -30,12 +30,22 @@ export default function EventRankingsPage() {
   const season = searchParams.get('season') || undefined;
   
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
+  // The order chosen on the page; by default what the API ranked by
+  // (strength for VRC, skills otherwise)
+  const [rankByChoice, setRankByChoice] = useState<RankBy | null>(null);
 
   const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, selectedGrade, divisionId, season);
   // The API answers in the event's own program, whatever the link said
   const matchType = data?.matchType || urlMatchType;
   const { data: skillsSeasons } = useSkillsSeasons(matchType);
   const skillsSeasonName = skillsSeasonLabel(skillsSeasons, data?.seasonId);
+  // VRC: ranked by strength, switchable to skills
+  const hasStrength = data?.rankedBy === 'strength';
+  const rankBy: RankBy = hasStrength ? (rankByChoice ?? 'strength') : 'skills';
+  const withScore = !data ? 0
+    : rankBy === 'strength' ? (data.teamsWithStrength ?? data.teamsWithRankings)
+    : (data.teamsWithSkills ?? data.teamsWithRankings);
+  const withoutScore = data ? Math.max(0, data.teamsInEvent - withScore) : 0;
   
   // Use event name from URL if available, otherwise use data from API
   const displayEventName = eventNameFromUrl || data?.eventName || 'Event Rankings';
@@ -47,13 +57,17 @@ export default function EventRankingsPage() {
   const handleExport = () => {
     if (!data || !data.rankings) return;
     
-    // Create CSV content
-    const headers = ['Event Rank', 'Team Number', 'Team Name', 'Grade', 'World Rank', 'Combined Score', 'Auto Skills', 'Driver Skills', 'Organization', 'Region'];
-    const rows = data.rankings.map(team => [
-      team.eventRank,
+    // Create CSV content, in the order shown
+    const ordered = sortRankings(data.rankings, rankBy);
+    const headers = [rankBy === 'strength' ? 'Rank (Strength)' : 'Rank (Skills)', 'Team Number', 'Team Name', 'Grade',
+      ...(hasStrength ? ['Strength', 'Tier', 'Events This Season', 'CCWM', 'Win Rate'] : []),
+      'World Rank', 'Combined Score', 'Auto Skills', 'Driver Skills', 'Organization', 'Region'];
+    const rows = ordered.map(team => [
+      rankOf(team, rankBy),
       team.teamNumber,
       team.teamName,
       team.grade,
+      ...(hasStrength ? [team.strength, team.tier, team.strengthEvents, team.ccwm, team.winRate] : []),
       team.worldRank,
       team.combinedScore,
       team.highestAutonomousSkills,
@@ -61,10 +75,10 @@ export default function EventRankingsPage() {
       team.organization,
       team.region
     ]);
-    
+
     const csvContent = [
       headers.join(','),
-      ...rows.map(row => row.map(cell => `"${cell}"`).join(','))
+      ...rows.map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
     ].join('\n');
     
     // Download file
@@ -239,11 +253,11 @@ export default function EventRankingsPage() {
                 <CardHeader className="pb-3">
                   <CardTitle className="text-sm font-medium text-gray-600 flex items-center space-x-2">
                     <Trophy className="w-4 h-4" />
-                    <span>With Rankings</span>
+                    <span>{rankBy === 'strength' ? 'With Strength' : 'With Skills'}</span>
                   </CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-3xl font-bold text-green-600">{data.teamsWithRankings}</p>
+                  <p className="text-3xl font-bold text-green-600">{withScore}</p>
                 </CardContent>
               </Card>
 
@@ -256,8 +270,8 @@ export default function EventRankingsPage() {
                 </CardHeader>
                 <CardContent>
                   <p className="text-3xl font-bold text-blue-600">
-                    {data.teamsInEvent > 0 
-                      ? Math.round((data.teamsWithRankings / data.teamsInEvent) * 100)
+                    {data.teamsInEvent > 0
+                      ? Math.round((withScore / data.teamsInEvent) * 100)
                       : 0}%
                   </p>
                 </CardContent>
@@ -285,12 +299,15 @@ export default function EventRankingsPage() {
             </div>
 
             {/* Info Message */}
-            {data.teamsWithoutRankings > 0 && (
+            {withoutScore > 0 && (
               <Card className="bg-yellow-50 border-yellow-200">
                 <CardContent className="pt-4">
                   <p className="text-yellow-800 text-sm">
-                    ℹ️ {data.teamsWithoutRankings} team(s) at this event don't have world skills rankings yet. 
-                    They may not have participated in skills challenges or data hasn't been uploaded.
+                    {rankBy === 'strength'
+                      ? <>ℹ️ {withoutScore} team(s) at this event have no match results this season yet, so no strength score.
+                        They are listed last, by world skills.</>
+                      : <>ℹ️ {withoutScore} team(s) at this event don&apos;t have world skills rankings yet.
+                        They may not have participated in skills challenges or data hasn&apos;t been uploaded.</>}
                   </p>
                 </CardContent>
               </Card>
@@ -298,13 +315,41 @@ export default function EventRankingsPage() {
 
             {/* Rankings Table */}
             <div>
-              <h2 className="text-2xl font-bold text-gray-900 mb-4">
-                Event Rankings (by World Skills)
-              </h2>
-              <p className="text-gray-600 mb-4">
-                Teams ranked by: Combined Score → Auto Skills → Driver Skills → World Rank
-              </p>
-              <RankingsTable rankings={data.rankings} highlightTeam={highlightTeam} />
+              <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="text-2xl font-bold text-gray-900">
+                    {rankBy === 'strength' ? 'Event Rankings (by Strength)' : 'Event Rankings (by World Skills)'}
+                  </h2>
+                  <p className="text-gray-600 mt-1">
+                    {rankBy === 'strength'
+                      ? 'Strength: 50% CCWM, 25% win rate and 25% skills, from this season\'s matches. Hover a score for CCWM, win rate and events.'
+                      : 'Teams ranked by: Combined Score → Auto Skills → Driver Skills → World Rank'}
+                  </p>
+                </div>
+                {hasStrength && (
+                  <div className="inline-flex rounded-lg border border-gray-200 bg-white p-1 self-start sm:self-auto" role="group" aria-label="Rank by">
+                    <span className="px-2 py-1 text-sm text-gray-500">Rank by</span>
+                    {(['strength', 'skills'] as const).map(mode => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setRankByChoice(mode)}
+                        aria-pressed={rankBy === mode}
+                        className={`px-3 py-1 text-sm font-medium rounded-md ${rankBy === mode ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100'}`}
+                      >
+                        {mode === 'strength' ? 'Strength' : 'Skills'}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <RankingsTable
+                key={rankBy}
+                rankings={data.rankings}
+                highlightTeam={highlightTeam}
+                rankBy={rankBy}
+                showStrength={hasStrength}
+              />
             </div>
           </motion.div>
         )}

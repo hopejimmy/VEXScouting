@@ -130,14 +130,16 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by this
-            season&apos;s world skills, with your team highlighted, so you know who the strongest teams are weeks before match day.
+            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by its
+            <b> strength score</b> from this season&apos;s matches, with your team highlighted, so you know who the strongest teams are weeks before match day.
           </p>
           <ul className="list-disc space-y-1 pl-6">
-            <li><b>Coverage</b> shows how many registered teams already have skills scores.</li>
+            <li><b>Rank by Strength or Skills</b>: strength is the default; switch to world skills with one click.</li>
+            <li>Teams that haven&apos;t played a match this season have no strength yet and are listed last, by skills. <b>Coverage</b> shows how many have one.</li>
+            <li>A <b>?</b> next to a score means it rests on only one or two events.</li>
             <li><b>Filter by grade</b> for mixed High School / Middle School events.</li>
             <li><b>Export CSV</b> to share the list with your team or build a pick list.</li>
-            <li>Sort by score, autonomous, driver or world rank.</li>
+            <li>Sort by strength, skills score, autonomous, driver or world rank.</li>
           </ul>
         </>
       ),
@@ -174,7 +176,7 @@ const guide: Guide = {
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
     { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
     { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have.</> },
-    { q: 'Why is a team missing from event rankings?', a: <>The table only lists teams with a skills score this season. The notice above it tells you how many registered teams don&apos;t have one yet.</> },
+    { q: 'Why does a team have no strength score?', a: <>Strength comes from the team&apos;s match results this season. A team that hasn&apos;t competed yet has none: it is listed after the teams that have one, by world skills. The notice above the table tells you how many there are.</> },
   ],
   other: { label: 'VEX IQ guide', href: '/guide/iq' },
 };
