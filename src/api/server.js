@@ -2016,19 +2016,18 @@ app.get('/api/seasons', async (req, res) => {
   }
 });
 
-// Get available programs/match types
+// Get available programs/match types: only the ones VEX Scouting supports (V5 and IQ)
 app.get('/api/programs', async (req, res) => {
   try {
     const programs = await reData.programs();
 
-    // Filter for VEX programs and transform
     const vexPrograms = programs
-      .filter(program => program.name.includes('VEX'))
       .map(program => ({
         id: program.id,
         name: program.name,
-        code: program.code || getMatchTypeFromName(program.name)
-      }));
+        code: getMatchTypeFromName(program.name)
+      }))
+      .filter(program => program.code);
 
     res.json(vexPrograms);
   } catch (error) {
@@ -2036,18 +2035,16 @@ app.get('/api/programs', async (req, res) => {
     // Return default programs if API fails
     res.json([
       { id: 1, name: 'VEX V5 Robotics Competition', code: 'VRC' },
-      { id: 4, name: 'VEX IQ Robotics Competition', code: 'VEXIQ' },
-      { id: 41, name: 'VEX U Robotics Competition', code: 'VEXU' }
+      { id: 41, name: 'VEX IQ Robotics Competition', code: 'VEXIQ' }
     ]);
   }
 });
 
-// Helper function to extract match type from program name
-function getMatchTypeFromName(programName) {
+// Match type of a supported program, or null (VEX U, VEX AI, drones... are not supported)
+function getMatchTypeFromName(programName = '') {
   if (programName.includes('VEX IQ') || programName.includes('VEXIQ')) return 'VEXIQ';
-  if (programName.includes('VEX U') || programName.includes('VEXU')) return 'VEXU';
   if (programName.includes('VEX V5') || programName.includes('VRC')) return 'VRC';
-  return 'VRC'; // Default
+  return null;
 }
 
 // Admin Routes - All require admin role

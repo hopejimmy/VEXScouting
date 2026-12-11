@@ -128,7 +128,7 @@ function UploadPageContent() {
                     <div className="mb-6">
                         <h2 className="text-lg font-semibold mb-2">Instructions:</h2>
                         <ol className="list-decimal list-inside space-y-2 text-gray-700">
-                            <li>Select the match type for your data (VEXIQ, VRC, or VEXU)</li>
+                            <li>Select the match type for your data (VRC or VEXIQ)</li>
                             <li>Prepare a CSV file with the following headers:
                                 <code className="block bg-gray-50 p-2 mt-1 rounded text-sm">
                                     Rank,Score,Autonomous Coding Skills,Driver Skills,Highest Autonomous Coding Skills,Highest Driver Skills,Team Number,Team Name,Organization

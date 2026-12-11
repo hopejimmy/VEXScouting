@@ -62,10 +62,6 @@ export function Footer() {
                 <span className="w-2 h-2 bg-green-500 rounded-full"></span>
                 <span>VEXIQ (IQ Robotics Competition)</span>
               </li>
-              <li className="flex items-center space-x-2">
-                <span className="w-2 h-2 bg-purple-500 rounded-full"></span>
-                <span>VEXU (University Competition)</span>
-              </li>
             </ul>
           </div>
         </div>
