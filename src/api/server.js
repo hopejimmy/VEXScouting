@@ -1172,7 +1172,8 @@ async function startServer() {
       // cache, no API calls)
       backfillEventSeasons(pool, reData.eventsBySku)
         .catch(err => console.error('[event-seasons] backfill failed:', err.message))
-        .then(() => backfillEventStats(pool, reData.divisionMatches))
+        .then(() => backfillEventStats(pool, (eventId, divisionId) =>
+          reData.divisionMatches(eventId, divisionId, { priority: 'background' })))
         .catch(err => console.error('[event-stats] backfill failed:', err.message));
 
       // Mirror current-season events in the background (EVENT_SYNC=off disables it)

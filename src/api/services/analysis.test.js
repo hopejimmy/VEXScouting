@@ -26,7 +26,7 @@ before(async () => {
   await pool.query(`CREATE TABLE skills_standings (teamNumber TEXT, matchType TEXT, seasonId INTEGER, score INTEGER)`);
   await pool.query(`CREATE TABLE re_events (id INTEGER PRIMARY KEY, season_id INTEGER NOT NULL,
     program TEXT NOT NULL, start_at TIMESTAMPTZ, body JSONB NOT NULL,
-    results_synced_at TIMESTAMPTZ, final_at TIMESTAMPTZ)`);
+    results_synced_at TIMESTAMPTZ, final_at TIMESTAMPTZ, last_error TEXT)`);
 });
 
 after(async () => { if (pool) await pool.end(); });
@@ -180,6 +180,7 @@ test('backfillEventStats: finished synced VRC events not yet analysed, from stor
   await add(6, 'VRC', 'RE-EMPTY');                         // no scored matches
   await add(7, 'VRC', 'RE-ERR');                           // matches unreadable
   await event('RE-DONE', CUR);
+  await pool.query(`UPDATE events SET last_updated = now() + interval '1 minute' WHERE sku = 'RE-DONE'`);
 
   const asked = [];
   const divisionMatches = async (eventId, divisionId) => {
@@ -198,4 +199,31 @@ test('backfillEventStats: finished synced VRC events not yet analysed, from stor
   // Strength now comes from it
   const [perf] = await getTeamPerformanceV2(pool, ['1A'], CUR);
   assert.equal(perf.n, 1);
+});
+
+test('saveEventStats: a re-save replaces the event\'s rows; a match in progress (0-0) is not a tie', { skip }, async () => {
+  // Rows from an earlier save (or the old ingest) for a team not in the final data
+  await stat('9Z', 'VE-V5-26-2', { ccwm: 0, winRate: 0 });
+  const inProgress = { ...match(9, ['1A', '2B'], 0, ['3C', '4D'], 0), scored: false };
+  await saveEventStats(pool, { sku: 'VE-V5-26-2', seasonId: CUR }, [...MATCHES.slice(0, 3), inProgress]);
+  const rows = (await pool.query(`SELECT team_number, wins, losses, ties FROM team_event_stats WHERE sku = 'VE-V5-26-2' ORDER BY 1`)).rows;
+  assert.deepEqual(rows.map(r => r.team_number), ['1A', '2B', '3C', '4D'], '9Z removed');
+  assert.deepEqual([rows[0].wins, rows[0].losses, rows[0].ties], [2, 0, 1], 'in-progress match not counted');
+});
+
+test('backfillEventStats: redoes ratings older than the results; leaves out events gone (404)', { skip }, async () => {
+  const body = (id, sku) => JSON.stringify({ id, sku, season: { id: CUR }, divisions: [{ id: 1 }] });
+  const add = (id, sku, lastError = null) => pool.query(
+    `INSERT INTO re_events (id, season_id, program, start_at, body, results_synced_at, final_at, last_error)
+     VALUES ($1, $2, 'VRC', now(), $3, now(), now(), $4)`, [id, CUR, body(id, sku), lastError]);
+  await add(1, 'RE-STALE');                 // rated mid-event, final results came after
+  await add(2, 'RE-FRESH');                 // rated after its last results
+  await add(3, 'RE-GONE', '404: gone');     // went 404 after a live results sync
+  await pool.query(`INSERT INTO events (sku, seasonid, processed, last_updated) VALUES
+    ('RE-STALE', $1, true, now() - interval '1 hour'), ('RE-FRESH', $1, true, now() + interval '1 minute')`, [CUR]);
+
+  const asked = [];
+  const result = await backfillEventStats(pool, async (eventId) => { asked.push(eventId); return MATCHES; }, { logFn: () => {} });
+  assert.deepEqual(asked, [1]);
+  assert.deepEqual(result, { events: 1, saved: 1, noStats: 0, failed: 0 });
 });

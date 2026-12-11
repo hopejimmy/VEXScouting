@@ -1,4 +1,5 @@
 import { re } from './reClient.js';
+import { isScoredMatch } from './reData.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
 import { ROBOTEVENTS_API_BASE as ROBOTEVENTS_BASE_URL } from '../config/robotevents.js';
@@ -233,14 +234,7 @@ export async function processEvent(pool, event, apiKey, logFn = console.log) {
 
 /** Matches that have been played (the API sometimes leaves scored false). */
 function scoredOnly(matches) {
-    return matches.filter(m =>
-        m.scored ||
-        (m.alliances &&
-            m.alliances.length === 2 &&
-            m.alliances[0].score !== null &&
-            m.alliances[1].score !== null &&
-            (m.alliances[0].score > 0 || m.alliances[1].score > 0 || m.started))
-    );
+    return matches.filter(m => isScoredMatch(m) && m.alliances?.length === 2);
 }
 
 /**
@@ -284,10 +278,12 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
         count(blue.teams, blueResult);
     });
 
-    // 4. Save
+    // 4. Save: the event's rows are replaced, so teams from an earlier, partial
+    // save (or zero rows the old ingest wrote for unplayed teams) do not stay.
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
+        await client.query('DELETE FROM team_event_stats WHERE sku = $1', [sku]);
         // Record the event with its season: performance scores only count
         // the events of the season asked for.
         await client.query(`
@@ -579,13 +575,18 @@ export async function backfillEventSeasons(pool, lookup, { batch = 50, logFn = c
  * first. Live events are left to onResults, which sees them within 15 min.
  * `divisionMatches(eventId, divisionId)` reads the matches the sync stored
  * (reData.divisionMatches: from the cache, so no API calls for finished
- * events). Events already analysed are skipped, so it is safe on every start.
+ * events). Also redoes events whose stored ratings are older than their last
+ * results (e.g. the hook failed at the final sync, leaving mid-event ratings).
+ * Events that went 404 are left out: their matches were never kept for good.
+ * Events up to date are skipped, so it is safe on every start.
  */
 export async function backfillEventStats(pool, divisionMatches, { logFn = console.log } = {}) {
   const { rows } = await pool.query(`
     SELECT r.body FROM re_events r
     WHERE r.program = 'VRC' AND r.results_synced_at IS NOT NULL AND r.final_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.sku = r.body->>'sku' AND e.processed)
+      AND COALESCE(r.last_error, '') NOT LIKE '404:%'
+      AND NOT EXISTS (SELECT 1 FROM events e WHERE e.sku = r.body->>'sku' AND e.processed
+                        AND e.last_updated >= r.results_synced_at)
     ORDER BY r.start_at DESC`);
   const result = { events: rows.length, saved: 0, noStats: 0, failed: 0 };
   for (const { body: ev } of rows) {

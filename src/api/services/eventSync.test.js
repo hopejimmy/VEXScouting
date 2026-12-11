@@ -254,6 +254,21 @@ test('a finished event without results is asked again weekly for a month, result
   assert.equal((await sync.tick()).events, 0);
 });
 
+test('a late re-check that finds the event gone (404) asks once, then never again', { skip }, async () => {
+  const { sync } = await setup({ budget: 60 });
+  await sync.tick();
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+  failing = { '/events/1001/': 404 };
+  calls.length = 0;
+  const summary = await sync.tick();
+  assert.equal(summary.events, 1, 'synced once, not again and again until the budget is gone');
+  assert.equal(calls.length, 1);
+  assert.match((await rows('SELECT last_error FROM re_events WHERE id = 1001'))[0].last_error, /^404/);
+  calls.length = 0;
+  assert.equal((await sync.tick()).events, 0);
+  assert.equal(calls.length, 0);
+});
+
 test('leagues (live for months) are refreshed far less often than weekend events', { skip }, async () => {
   const { sync } = await setup({ current: { VRC: 205, VEXIQ: null } });
   await sync.tick();

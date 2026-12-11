@@ -31,7 +31,7 @@
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
-import { reData as defaultData } from './reData.js';
+import { reData as defaultData, isScoredMatch } from './reData.js';
 import { re as defaultClient } from './reClient.js';
 
 export const SYNC_PROGRAMS = ['VRC', 'VEXIQ'];
@@ -59,9 +59,7 @@ export const RULES = {
   lateUntil: '31 days',
 };
 
-/** Matches that have been played (the API sometimes leaves scored false). */
-const countScored = (matches) =>
-  matches.filter(m => m.scored || (m.alliances || []).some(a => a.score > 0)).length;
+const countScored = (matches) => matches.filter(isScoredMatch).length;
 
 const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
 const FIRST_RETRY_MS = 5 * 60 * 1000;
@@ -82,7 +80,8 @@ const DUE_EVENTS_SQL = `
       FROM re_events
      WHERE (final_at IS NULL
             OR (COALESCE(scored_matches, 0) = 0 AND results_synced_at < now() - $14::interval
-                AND COALESCE(end_at, start_at) > now() - $15::interval))
+                AND COALESCE(end_at, start_at) > now() - $15::interval
+                AND COALESCE(last_error, '') NOT LIKE '404:%'))
        AND (retry_after IS NULL OR retry_after <= now())
   ), d AS (
     SELECT e.*,
@@ -330,15 +329,20 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         summary.lists++;
       }
 
+      const syncedThisRound = new Set();
       while (summary.stoppedBy === 'done' && used() < budget) {
         const { rows } = await pool.query(DUE_EVENTS_SQL, [
           RULES.finalAfter, RULES.liveBefore, RULES.liveResults, RULES.liveAwards,
           RULES.liveTeams, RULES.soonTeams, RULES.monthTeams, RULES.laterTeams, 50,
           RULES.longResults, RULES.longAwards, RULES.longTeams, RULES.longEvent,
           RULES.lateResults, RULES.lateUntil]);
-        if (!rows.length) break;
-        for (const row of rows) {
+        // An event is synced at most once a round: one still due right after
+        // its sync would otherwise be picked again until the budget is gone.
+        const fresh = rows.filter(r => !syncedThisRound.has(r.id));
+        if (!fresh.length) break;
+        for (const row of fresh) {
           if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
+          syncedThisRound.add(row.id);
           const result = await syncEvent(row);
           summary.events++;
           if (result === 'error') summary.errors++;
