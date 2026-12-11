@@ -1,0 +1,184 @@
+import type { Metadata } from 'next';
+import { GuideArticle, type Guide } from '@/components/guide/GuideArticle';
+
+export const metadata: Metadata = {
+  title: 'VRC User Guide · VEX Scouting',
+  description: 'A five-minute tour of VEX Scouting for V5 Robotics Competition teams: match predictions, strength scores, event scouting and team comparison.',
+};
+
+const img = (name: string, width: number, height: number, alt: string, extra: Partial<{ caption: string; maxWidth: number }> = {}) =>
+  ({ src: `/guide/vrc/${name}.png`, width, height, alt, ...extra });
+
+const guide: Guide = {
+  program: 'V5 Robotics Competition (VRC)',
+  title: 'Getting started with VEX Scouting for VRC',
+  intro: (
+    <p>
+      VEX Scouting puts every V5 team&apos;s skills, events, awards and match history in one place, and adds analysis on top:
+      a strength score for every team, match predictions, and a ranked list of who you&apos;ll face at your next event.
+      This five-minute tour shows you where everything is. No account needed.
+    </p>
+  ),
+  highlights: [
+    { title: 'Match predictions', text: 'See which alliance is favoured in every match, before it is played.', stepId: 'predict' },
+    { title: 'Strength score & tiers', text: 'One 0–100 number per team, built from CCWM, skills and win rate.', stepId: 'strength' },
+    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by world skills, the moment registration opens.', stepId: 'scout' },
+    { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other to pick alliance partners.', stepId: 'compare' },
+  ],
+  steps: [
+    {
+      id: 'search',
+      title: 'Find a team',
+      body: (
+        <>
+          <p>
+            On the home page choose <b>VRC</b> and the season, then type a team number or name. Results appear as you type,
+            grouped by grade, with each team&apos;s world skills rank (for example <b>HS #2</b>) and its best autonomous and driver skills scores.
+          </p>
+          <p>Use the grade buttons to show only High School or Middle School teams.</p>
+        </>
+      ),
+      images: [
+        img('home', 1920, 750, 'Home page with the VEX IQ / VRC switch, season picker and search box'),
+        img('search', 1920, 810, 'Search results for 2429 showing team 2429A ranked High School #2', { caption: 'Results show the world skills rank for the selected season.' }),
+      ],
+    },
+    {
+      id: 'team',
+      title: 'The team page',
+      body: (
+        <>
+          <p>
+            Click a team to open its page: world rank, skills scores, and every event it has entered this season, marked <b>Past</b> or <b>Upcoming</b>,
+            with the awards it won. Switch the season at the top right to look back at earlier seasons.
+          </p>
+          <p>
+            The <b>heart</b> adds the team to your Favorites; the <b>compare</b> icon next to it adds it to your comparison list.
+          </p>
+        </>
+      ),
+      images: [
+        img('team', 1920, 525, 'Team 2429A page header with rank, favorite and compare buttons, and skills scores'),
+        img('team-events', 1920, 900, 'Season events for team 2429A with dates, locations and awards'),
+      ],
+      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 5).</>,
+    },
+    {
+      id: 'predict',
+      title: 'Match schedule and predictions',
+      unique: true,
+      body: (
+        <>
+          <p>
+            An event page lists every match the team played or will play: alliances, scores and whether they won. During an event, press <b>Refresh</b> for the latest results.
+          </p>
+          <p>
+            Press <b>Predict Matches</b> to add analysis to every match. Each team gets a tier badge and a strength score (<b>S:</b>), and each match gets a
+            prediction bar: the chance each alliance wins, based on the average strength of its teams. Labels read <b>Toss Up</b> (closer than 60–40),
+            <b> Favored</b> (over 60%) or <b>Dominant</b> (over 75%).
+          </p>
+          <p>
+            Use it to see which upcoming matches are must-wins, which partners need support, and which opponents to study.
+          </p>
+        </>
+      ),
+      images: [
+        img('matches', 1920, 720, 'Match schedule for team 2429A with the Predict Matches button'),
+        img('predict', 1920, 1245, 'A qualification match with tier badges, strength scores and a 55–45 match prediction',
+          { caption: 'Each team shows its tier and strength; the bar shows each alliance’s chance of winning.' }),
+      ],
+      tip: <>Predictions are a guide, not a guarantee. Strength reflects results so far this season; a team with a new robot can beat its numbers.</>,
+    },
+    {
+      id: 'strength',
+      title: 'How the strength score works',
+      unique: true,
+      body: (
+        <>
+          <p>Every team with processed match results gets a <b>strength score from 0 to 100</b>, made of:</p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>50% CCWM</b> (Calculated Contribution to Winning Margin): how many points a team adds to its alliance&apos;s winning margin, worked out from all its matches.</li>
+            <li><b>25% skills</b>: the team&apos;s best combined skills score.</li>
+            <li><b>25% win rate</b> across its matches this season.</li>
+          </ul>
+          <p>
+            Each part is compared with the best teams of the season, so the score is relative: very few teams are near the top in all three at once.
+            Teams with only one or two events are pulled toward the season average so a single lucky event doesn&apos;t inflate them; they show a
+            <b> ?</b> next to their score.
+          </p>
+          <p>Tiers group teams by where they stand this season:</p>
+          <div className="flex flex-wrap gap-2 text-sm">
+            <span className="rounded-full border border-purple-200 bg-purple-100 px-2.5 py-0.5 text-purple-700">Elite · top 5%</span>
+            <span className="rounded-full border border-blue-200 bg-blue-100 px-2.5 py-0.5 text-blue-700">High · next 15%</span>
+            <span className="rounded-full border border-teal-200 bg-teal-100 px-2.5 py-0.5 text-teal-700">Mid-High · next 25%</span>
+            <span className="rounded-full border border-gray-200 bg-gray-100 px-2.5 py-0.5 text-gray-700">Mid · next 30%</span>
+            <span className="rounded-full border border-amber-200 bg-amber-100 px-2.5 py-0.5 text-amber-700">Developing · the rest</span>
+          </div>
+          <p>Hover over any <b>S:</b> badge to see the numbers behind it.</p>
+        </>
+      ),
+      images: [
+        img('strength-tooltip', 960, 390, 'Tooltip on a strength badge showing win rate 58.8%, CCWM 15.46, skills 256 and 5 events',
+          { maxWidth: 640, caption: 'Hovering S:43 shows its win rate, CCWM, skills and number of events.' }),
+      ],
+      tip: <>Teams with no processed results yet count as zero in a prediction, and the match card says so. Early in the season, read predictions with that in mind.</>,
+    },
+    {
+      id: 'scout',
+      title: 'Scout an upcoming event',
+      unique: true,
+      body: (
+        <>
+          <p>
+            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by this
+            season&apos;s world skills, with your team highlighted, so you know who the strongest teams are weeks before match day.
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>Coverage</b> shows how many registered teams already have skills scores.</li>
+            <li><b>Filter by grade</b> for mixed High School / Middle School events.</li>
+            <li><b>Export CSV</b> to share the list with your team or build a pick list.</li>
+            <li>Sort by score, autonomous, driver or world rank.</li>
+          </ul>
+        </>
+      ),
+      images: [
+        img('event-rankings', 1920, 1575, 'Event rankings for Rumble in the Rockies: 112 teams, 77% coverage, 2429A ranked first',
+          { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
+      ],
+    },
+    {
+      id: 'compare',
+      title: 'Compare teams',
+      body: (
+        <p>
+          Add up to four teams with the compare icon, then open <b>Compare</b> in the top bar. You get their ranks and skills side by side,
+          which helps when choosing alliance partners. Your Favorites page keeps a shortlist of teams you follow.
+        </p>
+      ),
+      images: [img('compare', 1920, 1320, 'Comparison of teams 2429A, 11111Y and 8737M')],
+    },
+    {
+      id: 'phone',
+      title: 'Use it at the venue',
+      body: (
+        <p>
+          Every page works on a phone, including predictions. Open your team&apos;s event page in the pits, press Refresh between matches,
+          and check the next match-up before you queue.
+        </p>
+      ),
+      images: [img('phone', 780, 1688, 'Match predictions on a phone', { maxWidth: 360 })],
+      tip: <>Add the site to your phone&apos;s home screen (Share → Add to Home Screen) to open it like an app.</>,
+    },
+  ],
+  faq: [
+    { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
+    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
+    { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have.</> },
+    { q: 'Why is a team missing from event rankings?', a: <>The table only lists teams with a skills score this season. The notice above it tells you how many registered teams don&apos;t have one yet.</> },
+  ],
+  other: { label: 'VEX IQ guide', href: '/guide/iq' },
+};
+
+export default function VrcGuidePage() {
+  return <GuideArticle guide={guide} />;
+}

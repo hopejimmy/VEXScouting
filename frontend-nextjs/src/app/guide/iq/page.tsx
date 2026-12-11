@@ -1,0 +1,148 @@
+import type { Metadata } from 'next';
+import { GuideArticle, type Guide } from '@/components/guide/GuideArticle';
+
+export const metadata: Metadata = {
+  title: 'VEX IQ User Guide · VEX Scouting',
+  description: 'A five-minute tour of VEX Scouting for VEX IQ teams: teamwork partner insights, event scouting, skills rankings and team comparison.',
+};
+
+const img = (name: string, width: number, height: number, alt: string, extra: Partial<{ caption: string; maxWidth: number }> = {}) =>
+  ({ src: `/guide/iq/${name}.png`, width, height, alt, ...extra });
+
+const guide: Guide = {
+  program: 'VEX IQ Robotics Competition',
+  title: 'Getting started with VEX Scouting for VEX IQ',
+  intro: (
+    <p>
+      VEX Scouting puts every VEX IQ team&apos;s skills, events, awards and match history in one place, and helps you prepare:
+      who your teamwork partners are and how strong they are, and how you stack up against everyone registered for your next event.
+      This five-minute tour shows you where everything is. No account needed.
+    </p>
+  ),
+  highlights: [
+    { title: 'Know your partners', text: 'Every teamwork match shows your partner’s world rank and best driver skill.', stepId: 'teamwork' },
+    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by world skills, the moment registration opens.', stepId: 'scout' },
+    { title: 'Ranks by grade', text: 'Elementary and Middle School teams are ranked within their own grade.', stepId: 'search' },
+    { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other.', stepId: 'compare' },
+  ],
+  steps: [
+    {
+      id: 'search',
+      title: 'Find a team',
+      body: (
+        <>
+          <p>
+            On the home page choose <b>VEX IQ</b> and the season, then type a team number or name. Results appear as you type, grouped by grade.
+            Each team shows its world skills rank within its grade (for example <b>MS #1</b> for Middle School) and its best autonomous and driver skills scores.
+          </p>
+          <p>Use the grade buttons to show only Elementary School or Middle School teams.</p>
+        </>
+      ),
+      images: [
+        img('home', 1920, 750, 'Home page with the VEX IQ / VRC switch, season picker and search box'),
+        img('search', 1920, 810, 'Search results for 95014 showing team 95014X ranked Middle School #1', { caption: 'Ranks are within the team’s grade.' }),
+      ],
+    },
+    {
+      id: 'team',
+      title: 'The team page',
+      body: (
+        <>
+          <p>
+            Click a team to open its page: world rank, skills scores, and every event it has entered this season, marked <b>Past</b> or <b>Upcoming</b>,
+            with the awards it won. Switch the season at the top right to look back at earlier seasons.
+          </p>
+          <p>
+            The <b>heart</b> adds the team to your Favorites; the <b>compare</b> icon next to it adds it to your comparison list.
+          </p>
+        </>
+      ),
+      images: [
+        img('team', 1920, 525, 'Team 95014X page header with rank, favorite and compare buttons, and skills scores'),
+        img('team-events', 1920, 900, 'Season events for team 95014X with dates, locations and awards'),
+      ],
+      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 4).</>,
+    },
+    {
+      id: 'teamwork',
+      title: 'Teamwork matches: know your partner',
+      unique: true,
+      body: (
+        <>
+          <p>
+            In VEX IQ teamwork matches the two teams work together and share one score. So the event page shows each match as
+            <b> You + Partner</b>: your team in blue, your partner in yellow, each with their <b>world rank</b> in their grade and their
+            <b> best driver skill</b> this season, plus the match score once it&apos;s played.
+          </p>
+          <p>
+            Before you queue, check who your next partners are and how experienced they are. A strong partner means you can
+            plan an ambitious route; a newer team may need a simpler plan and clear instructions. During an event, press
+            <b> Refresh</b> for the latest scores.
+          </p>
+        </>
+      ),
+      images: [
+        img('matches', 1920, 1230, 'Match list for team 95014X: each teamwork match shows You and Partner with world rank, best driver skill and the match score',
+          { caption: 'Practice, teamwork and finals matches, each with your partner’s level.' }),
+      ],
+      tip: <>Click <b>View Event Rankings</b> on the event page to see every team at the event ranked by skills.</>,
+    },
+    {
+      id: 'scout',
+      title: 'Scout an upcoming event',
+      unique: true,
+      body: (
+        <>
+          <p>
+            Click an upcoming event on a team page. You get every registered team ranked by this season&apos;s world skills, with your team
+            highlighted, so you know where you stand and who the top teams are weeks before the event.
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>Coverage</b> shows how many registered teams already have skills scores.</li>
+            <li><b>Filter by grade</b> for blended Elementary / Middle School events.</li>
+            <li><b>Export CSV</b> to share the list with your team or coach.</li>
+            <li>Sort by score, autonomous, driver or world rank.</li>
+          </ul>
+        </>
+      ),
+      images: [
+        img('event-rankings', 1920, 1575, 'Event rankings for Ignite the Northwest: 57 teams, 93% coverage, 95014X ranked first',
+          { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
+      ],
+    },
+    {
+      id: 'compare',
+      title: 'Compare teams',
+      body: (
+        <p>
+          Add up to four teams with the compare icon, then open <b>Compare</b> in the top bar to see their ranks and skills side by side.
+          Your Favorites page keeps a shortlist of teams you follow.
+        </p>
+      ),
+      images: [img('compare', 1920, 1320, 'Comparison of three top VEX IQ teams')],
+    },
+    {
+      id: 'phone',
+      title: 'Use it at the venue',
+      body: (
+        <p>
+          Every page works on a phone. Open your team&apos;s event page in the pits, press Refresh between matches,
+          and check your next partner before you queue.
+        </p>
+      ),
+      images: [img('phone', 780, 1688, 'Teamwork match cards on a phone', { maxWidth: 360 })],
+      tip: <>Add the site to your phone&apos;s home screen (Share → Add to Home Screen) to open it like an app.</>,
+    },
+  ],
+  faq: [
+    { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
+    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
+    { q: 'Why is there no win prediction for VEX IQ?', a: <>Teamwork matches are cooperative: both teams share the score, so there is no opponent to predict against. Partner ranks and driver skills are the more useful signal.</> },
+    { q: 'Why is a team missing from event rankings?', a: <>The table only lists teams with a skills score this season. The notice above it tells you how many registered teams don&apos;t have one yet.</> },
+  ],
+  other: { label: 'VRC guide', href: '/guide/vrc' },
+};
+
+export default function IqGuidePage() {
+  return <GuideArticle guide={guide} />;
+}

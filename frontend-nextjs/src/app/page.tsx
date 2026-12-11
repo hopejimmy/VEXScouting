@@ -14,6 +14,7 @@ import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { Header } from '@/components/navigation/Header';
 import { Footer } from '@/components/navigation/Footer';
+import Link from 'next/link';
 import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
 import { useProgramSeason } from '@/hooks/useProgramSeason';
 import { programLabel } from '@/lib/seasons';
@@ -211,6 +212,12 @@ function HomeContent() {
               </div>
             </div>
           </form>
+          <p className="mt-4 text-sm text-gray-500">
+            New here?{' '}
+            <Link href={matchType === 'VEXIQ' ? '/guide/iq' : '/guide/vrc'} className="font-medium text-blue-600 hover:underline">
+              Read the {matchType === 'VEXIQ' ? 'VEX IQ' : 'VRC'} guide
+            </Link>
+          </p>
         </motion.div>
 
         {/* Features & Marketing Section - shown when no search query, hidden when results appear */}
