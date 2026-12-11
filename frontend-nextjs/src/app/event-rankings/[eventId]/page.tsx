@@ -57,7 +57,7 @@ export default function EventRankingsPage() {
   const handleExport = () => {
     if (!data || !data.rankings) return;
     
-    // Create CSV content, in the order shown
+    // Create CSV content, in the mode's ranking order (header sorting is not applied)
     const ordered = sortRankings(data.rankings, rankBy);
     const headers = [rankBy === 'strength' ? 'Rank (Strength)' : 'Rank (Skills)', 'Team Number', 'Team Name', 'Grade',
       ...(hasStrength ? ['Strength', 'Tier', 'Events This Season', 'CCWM', 'Win Rate'] : []),
@@ -304,7 +304,7 @@ export default function EventRankingsPage() {
                 <CardContent className="pt-4">
                   <p className="text-yellow-800 text-sm">
                     {rankBy === 'strength'
-                      ? <>ℹ️ {withoutScore} team(s) at this event have no match results this season yet, so no strength score.
+                      ? <>ℹ️ {withoutScore} team(s) at this event have no processed match results this season yet, so no strength score.
                         They are listed last, by world skills.</>
                       : <>ℹ️ {withoutScore} team(s) at this event don&apos;t have world skills rankings yet.
                         They may not have participated in skills challenges or data hasn&apos;t been uploaded.</>}

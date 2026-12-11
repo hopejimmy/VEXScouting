@@ -91,7 +91,8 @@ for (const [key, p] of Object.entries(P)) {
 
   await go(rankUrl, 'Total Teams');
   await sleep(2000);
-  await shot('event-rankings', { y: 110, height: 1050 });
+  // VRC ranks by strength; a new file name so cached optimized copies of the old shot aren't served
+  await shot(p.mt === 'VRC' ? 'event-rankings-strength' : 'event-rankings', { y: 110, height: 1050 });
 
   await go('/compare', 'Performance Comparison');
   await shot('compare', { height: 880 });

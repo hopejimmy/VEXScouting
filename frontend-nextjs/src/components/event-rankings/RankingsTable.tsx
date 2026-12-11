@@ -174,7 +174,7 @@ export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength }:
                   {showStrength && (
                     <td className="px-3 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
                       {team.strength == null ? (
-                        <span className="text-gray-400" title="No match results this season yet">—</span>
+                        <span className="text-gray-400" title="No processed match results this season yet">—</span>
                       ) : (
                         <div
                           className="flex items-center space-x-2"

@@ -22,7 +22,7 @@ const guide: Guide = {
   highlights: [
     { title: 'Match predictions', text: 'See which alliance is favoured in every match, before it is played.', stepId: 'predict' },
     { title: 'Strength score & tiers', text: 'One 0–100 number per team, built from CCWM, skills and win rate.', stepId: 'strength' },
-    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by world skills, the moment registration opens.', stepId: 'scout' },
+    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by strength score, the moment registration opens.', stepId: 'scout' },
     { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other to pick alliance partners.', stepId: 'compare' },
   ],
   steps: [
@@ -144,7 +144,7 @@ const guide: Guide = {
         </>
       ),
       images: [
-        img('event-rankings', 1920, 1575, 'Event rankings for Rumble in the Rockies: 112 teams, 77% coverage, 2429A ranked first',
+        img('event-rankings-strength', 1920, 1575, 'Event rankings for Rumble in the Rockies ranked by strength: 112 teams, 99 with a strength score, 1744X ranked first',
           { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
       ],
     },
@@ -175,8 +175,7 @@ const guide: Guide = {
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
     { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
-    { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have.</> },
-    { q: 'Why does a team have no strength score?', a: <>Strength comes from the team&apos;s match results this season. A team that hasn&apos;t competed yet has none: it is listed after the teams that have one, by world skills. The notice above the table tells you how many there are.</> },
+    { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have. In event rankings they are listed after the teams that have one, by world skills; the notice above the table tells you how many there are.</> },
   ],
   other: { label: 'VEX IQ guide', href: '/guide/iq' },
 };
