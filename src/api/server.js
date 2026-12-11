@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2 } from './services/analysis.js';
+import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons } from './services/analysis.js';
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimiter.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
@@ -1161,6 +1161,11 @@ async function startServer() {
         if (!started) console.warn('[skills-sync] Grade backfill skipped: another skills data job is running');
         else if (started.seasons.length) console.log(`[skills-sync] Grade backfill started for ${JSON.stringify(started.seasons)}`);
       }).catch(err => console.error('[skills-sync] Grade backfill failed to start:', err.message));
+
+      // Season of analysed events stored before it was kept (one-off; strength
+      // scores count only the events of the season asked for)
+      backfillEventSeasons(pool, reData.eventsBySku)
+        .catch(err => console.error('[event-seasons] backfill failed:', err.message));
 
       // Mirror current-season events in the background (EVENT_SYNC=off disables it)
       if (process.env.EVENT_SYNC === 'off') {

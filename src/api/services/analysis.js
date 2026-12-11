@@ -289,12 +289,15 @@ export async function processEvent(pool, event, apiKey, logFn = console.log) {
     try {
         await client.query('BEGIN');
 
-        // Check if event exists, if not create it
+        // Record the event with its season: performance scores only count
+        // the events of the season asked for.
         await client.query(`
-            INSERT INTO events (sku, processed, last_updated)
-            VALUES ($1, true, CURRENT_TIMESTAMP)
-            ON CONFLICT (sku) DO UPDATE SET processed = true, last_updated = CURRENT_TIMESTAMP
-        `, [sku]);
+            INSERT INTO events (sku, seasonid, start_date, processed, last_updated)
+            VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP)
+            ON CONFLICT (sku) DO UPDATE SET processed = true, last_updated = CURRENT_TIMESTAMP,
+                seasonid = COALESCE(EXCLUDED.seasonid, events.seasonid),
+                start_date = COALESCE(EXCLUDED.start_date, events.start_date)
+        `, [sku, eventDetails.season?.id ?? event.season?.id ?? null, eventDetails.start ?? event.start ?? null]);
 
         // Bulk upsert stats
         for (const team of teamList) {
@@ -404,6 +407,7 @@ export async function getTeamPerformance(pool, teamNumbers, seasonId) {
             AVG(t.win_rate) as avg_win_rate,
             MAX(s.score) as max_skills
         FROM team_event_stats t
+        JOIN events e ON e.sku = t.sku AND e.seasonid = $${teamNumbers.length + 1}
         LEFT JOIN skills_standings s ON t.team_number = s.teamNumber
              AND s.seasonId = $${teamNumbers.length + 1}
         WHERE t.team_number IN (${placeholders})
@@ -454,20 +458,11 @@ export async function getTeamPerformance(pool, teamNumbers, seasonId) {
  * normalization uses the 99th percentile so a single outlier doesn't
  * compress the scale.
  *
- * VRC scoping: events table doesn't have a program column, so we filter
- * by SKU prefix `RE-V5RC-%` (the RobotEvents SKU pattern for V5RC events).
- *
- * Season scoping: events.seasonid and events.start_date are not populated
- * by the current ingest pipeline, so we don't filter by season here. All
- * stored team_event_stats rows are from the current VRC season today, so
- * this is safe in practice. The skills terms (max_skills, max_skills_cap)
- * do use `seasonId`, since skills_standings holds one row per season.
- *
- * TODO(season-scoping): when a second VRC season's data lands in the DB,
- * the population stats (pop_ccwm, pop_win_rate, max_ccwm, max_skills_cap)
- * will smear across seasons and silently shift the 99th-percentile caps.
- * Fix by either backfilling events.seasonid + filtering on it, or by
- * encoding season in the SKU pattern (RE-V5RC-25-% for current season).
+ * Season scoping: only events of `seasonId` count (events.seasonid, set when
+ * an event is processed and backfilled by backfillEventSeasons). Season IDs
+ * belong to one program, so this also keeps the score to VRC events, whatever
+ * their SKU looks like (RE-V5RC-26-…, VE-V5-26-…). An SKU's year is not its
+ * season: RE-V5RC-26-1135 was created in 2026 for the 2025-26 season.
  *
  * Returns the same shape as getTeamPerformance plus `ccwm` and `n`.
  */
@@ -480,7 +475,7 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
 
   const query = `
     WITH season_events AS (
-      SELECT sku FROM events WHERE sku LIKE 'RE-V5RC-%'
+      SELECT sku FROM events WHERE seasonid = $2
     ),
     per_team_avg AS (
       SELECT t.team_number,
@@ -557,4 +552,35 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
       n,
     };
   });
+}
+
+/**
+ * Fill in the season of processed events stored before events.seasonid was
+ * kept: from the event mirror (re_events) where it has the event, else from
+ * the VEX API (`lookup(skus)` -> slim events, e.g. reData.eventsBySku), in
+ * batches. Events the API no longer knows stay without a season and so count
+ * for none. Only touches events still without a season, so it is safe to run
+ * on every start.
+ */
+export async function backfillEventSeasons(pool, lookup, { batch = 50, logFn = console.log } = {}) {
+  const fromMirror = await pool.query(`
+    UPDATE events e SET seasonid = r.season_id, start_date = COALESCE(e.start_date, r.start_at)
+    FROM re_events r
+    WHERE e.seasonid IS NULL AND r.body->>'sku' = e.sku`);
+  const { rows } = await pool.query('SELECT sku FROM events WHERE seasonid IS NULL ORDER BY sku');
+  let fromApi = 0;
+  for (let i = 0; i < rows.length; i += batch) {
+    const skus = rows.slice(i, i + batch).map(r => r.sku);
+    for (const ev of await lookup(skus)) {
+      if (!ev?.season?.id || !skus.includes(ev.sku)) continue;
+      const res = await pool.query(
+        `UPDATE events SET seasonid = $2, start_date = COALESCE(start_date, $3)
+         WHERE sku = $1 AND seasonid IS NULL`,
+        [ev.sku, ev.season.id, ev.start ?? null]);
+      fromApi += res.rowCount;
+    }
+  }
+  const result = { fromMirror: fromMirror.rowCount, fromApi, unknown: rows.length - fromApi };
+  if (fromMirror.rowCount || rows.length) logFn(`[event-seasons] backfill ${JSON.stringify(result)}`);
+  return result;
 }
