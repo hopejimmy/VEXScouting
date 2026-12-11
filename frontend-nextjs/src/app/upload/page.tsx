@@ -44,6 +44,15 @@ function UploadPageContent() {
         setIsClient(true);
     }, []);
 
+    // Keep the selection on a listed program: the select would otherwise show the
+    // first option while the form uploads under a program that isn't listed
+    useEffect(() => {
+        if (programs.length && !programs.some(p => p.code === selectedMatchType)) {
+            setSelectedMatchType(programs[0].code);
+            setSelectedSeasonId('');
+        }
+    }, [programs, selectedMatchType]);
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             setFile(e.target.files[0]);
