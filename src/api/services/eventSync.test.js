@@ -212,6 +212,48 @@ test('later rounds: nothing is due right away; only what went stale is fetched a
   assert.deepEqual(calls, ['/events?season[]=204']);
 });
 
+test('a finished event without results is asked again weekly for a month, results only', { skip }, async () => {
+  const seen = [];
+  const { sync } = await setup({ onResults: async (ev, program, matches) => { seen.push([ev.id, matches.length]); } });
+  await sync.tick();
+  // Fixture matches are unplayed: 1001 is final with no scored match
+  assert.deepEqual(await rows('SELECT scored_matches, final_at IS NOT NULL AS final FROM re_events WHERE id = 1001'),
+    [{ scored_matches: 0, final: true }]);
+
+  // Not before a week has passed
+  calls.length = 0;
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '6 days' WHERE id = 1001`);
+  assert.equal((await sync.tick()).events, 0);
+
+  // A week later: results again, not teams or awards; still nothing scored
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+  seen.length = 0;
+  let summary = await sync.tick();
+  assert.equal(summary.events, 1);
+  assert.deepEqual(calls, ['/events/1001/divisions/1/rankings', '/events/1001/divisions/1/matches']);
+  assert.deepEqual(seen, [[1001, 1]]);
+
+  // The results arrive: the next re-check stores them, then no more re-checks
+  const saved = routes['/events/1001/divisions/1/matches'];
+  routes['/events/1001/divisions/1/matches'] = [{ id: 1, name: 'Q1', scored: true,
+    alliances: [{ color: 'red', score: 30, teams: [] }, { color: 'blue', score: 20, teams: [] }] }];
+  try {
+    await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+    await sync.tick();
+    assert.equal((await rows('SELECT scored_matches FROM re_events WHERE id = 1001'))[0].scored_matches, 1);
+    calls.length = 0;
+    await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+    assert.equal((await sync.tick()).events, 0);
+  } finally {
+    routes['/events/1001/divisions/1/matches'] = saved;
+  }
+
+  // Over a month after the end: given up
+  await pool.query(`UPDATE re_events SET scored_matches = 0, results_synced_at = now() - interval '8 days',
+    end_at = now() - interval '32 days' WHERE id = 1001`);
+  assert.equal((await sync.tick()).events, 0);
+});
+
 test('leagues (live for months) are refreshed far less often than weekend events', { skip }, async () => {
   const { sync } = await setup({ current: { VRC: 205, VEXIQ: null } });
   await sync.tick();
