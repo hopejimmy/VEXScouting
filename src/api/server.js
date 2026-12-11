@@ -20,6 +20,7 @@ import cron from 'node-cron';
 import { startDailyRefresh, startSeasonSync, startGradeBackfill, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
+import { buildEventRankings } from './services/eventRankings.js';
 import { re, ReError } from './services/reClient.js';
 import { reData } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
@@ -1732,12 +1733,6 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
 
     const validGrades = ['High School', 'Middle School', 'Elementary School'];
 
-    // Create a map of team number to grade
-    const teamGradeMap = {};
-    allTeams.forEach(team => {
-      teamGradeMap[team.number] = team.grade || 'Unknown';
-    });
-
     // Filter by grade if specified
     let filteredTeams = allTeams;
     if (grade) {
@@ -1757,6 +1752,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
         matchType,
         divisionPending,
         teamsUpdatedAt,
+        rankedBy: matchType === 'VRC' ? 'strength' : 'skills',
         rankings: [],
         total: 0,
         teamsInEvent: 0,
@@ -1765,27 +1761,19 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     }
 
     // Step 2: World skills standings of these teams in the event's season,
-    // sorted by combined score, autonomous, driver, world rank.
+    // sorted by combined score, autonomous, driver, world rank; for VRC also
+    // their strength scores in that season.
     const seasonId = await resolveEventSkillsSeason(eventId, matchType, req.query.season);
     const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType, seasonId });
+    const rankedBy = matchType === 'VRC' ? 'strength' : 'skills';
+    const perfRows = rankedBy === 'strength' ? await getTeamPerformanceV2(pool, teamNumbers, seasonId) : null;
 
-    // Step 3: Transform data and add event rank + grade
-    const rankings = skillsRows.map((team, index) => ({
-      eventRank: index + 1,
-      teamNumber: team.teamnumber,
-      teamName: team.teamname,
-      worldRank: team.rank,
-      combinedScore: team.score,
-      autonomousSkills: team.autonomousskills,
-      driverSkills: team.driverskills,
-      highestAutonomousSkills: team.highestautonomousskills,
-      highestDriverSkills: team.highestdriverskills,
-      organization: team.organization,
-      region: team.eventregion,
-      country: team.countryregion,
-      matchType: team.matchtype,
-      grade: teamGradeMap[team.teamnumber] || 'Unknown'
-    }));
+    // Step 3: Ranking (VRC: every registered team, by strength; otherwise
+    // teams with skills scores, by skills)
+    const rankings = buildEventRankings({ teams: filteredTeams, skillsRows, perfRows });
+    const teamsWithStrength = rankings.filter(r => r.strength != null).length;
+    const teamsWithSkills = skillsRows.length;
+    const teamsWithRankings = rankedBy === 'strength' ? teamsWithStrength : teamsWithSkills;
 
     // Calculate grade statistics
     const gradeStats = {
@@ -1805,12 +1793,17 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       divisionName: parsedDivisionId ? divisionName || null : null,
       divisionPending,
       teamsUpdatedAt,
+      // What the rankings are ordered by; "with rankings" counts teams with
+      // that score (strength for VRC, skills otherwise)
+      rankedBy,
       rankings,
       total: rankings.length,
       teamsInEvent: filteredTeams.length,
       totalTeamsInEvent: allTeams.length,
-      teamsWithRankings: rankings.length,
-      teamsWithoutRankings: filteredTeams.length - rankings.length,
+      teamsWithRankings,
+      teamsWithoutRankings: filteredTeams.length - teamsWithRankings,
+      teamsWithStrength: rankedBy === 'strength' ? teamsWithStrength : null,
+      teamsWithSkills,
       gradeBreakdown: gradeStats
     });
 

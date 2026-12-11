@@ -66,20 +66,31 @@ export interface TeamEvent {
 }
 
 export interface EventRanking {
+  // Rank in the order the API sent (strength for VRC, skills otherwise)
   eventRank: number;
+  // Rank among teams with a skills score, by skills (null: no skills score)
+  skillsRank: number | null;
   teamNumber: string;
   teamName: string;
-  worldRank: number;
-  combinedScore: number;
-  autonomousSkills: number;
-  driverSkills: number;
-  highestAutonomousSkills: number;
-  highestDriverSkills: number;
+  // Skills fields are null for a team without a world skills score (VRC
+  // lists every registered team)
+  worldRank: number | null;
+  combinedScore: number | null;
+  autonomousSkills: number | null;
+  driverSkills: number | null;
+  highestAutonomousSkills: number | null;
+  highestDriverSkills: number | null;
   organization: string;
   region: string;
   country: string;
-  matchType: string;
+  matchType?: string;
   grade: string;
+  // VRC only: strength score this season (null: no analysed event yet)
+  strength?: number | null;
+  tier?: string | null;
+  strengthEvents?: number;   // events the score is based on (1-2: unreliable)
+  ccwm?: string | null;
+  winRate?: string | null;
 }
 
 export interface EventRankingsResponse {
@@ -95,12 +106,16 @@ export interface EventRankingsResponse {
   divisionPending?: boolean;
   // When the event's team list was fetched from the VEX API (ISO)
   teamsUpdatedAt?: string | null;
+  // What rankings are ordered by and teamsWithRankings counts
+  rankedBy?: 'strength' | 'skills';
   rankings: EventRanking[];
   total: number;
   teamsInEvent: number;
   totalTeamsInEvent: number;
   teamsWithRankings: number;
   teamsWithoutRankings: number;
+  teamsWithStrength?: number | null;
+  teamsWithSkills?: number;
   gradeBreakdown: {
     'High School': number;
     'Middle School': number;

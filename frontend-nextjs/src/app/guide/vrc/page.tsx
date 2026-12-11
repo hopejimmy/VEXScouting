@@ -22,7 +22,7 @@ const guide: Guide = {
   highlights: [
     { title: 'Match predictions', text: 'See which alliance is favoured in every match, before it is played.', stepId: 'predict' },
     { title: 'Strength score & tiers', text: 'One 0–100 number per team, built from CCWM, skills and win rate.', stepId: 'strength' },
-    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by world skills, the moment registration opens.', stepId: 'scout' },
+    { title: 'Scout an upcoming event', text: 'Every registered team, ranked by strength score, the moment registration opens.', stepId: 'scout' },
     { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other to pick alliance partners.', stepId: 'compare' },
   ],
   steps: [
@@ -130,19 +130,21 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by this
-            season&apos;s world skills, with your team highlighted, so you know who the strongest teams are weeks before match day.
+            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by its
+            <b> strength score</b> from this season&apos;s matches, with your team highlighted, so you know who the strongest teams are weeks before match day.
           </p>
           <ul className="list-disc space-y-1 pl-6">
-            <li><b>Coverage</b> shows how many registered teams already have skills scores.</li>
+            <li><b>Rank by Strength or Skills</b>: strength is the default; switch to world skills with one click.</li>
+            <li>Teams that haven&apos;t played a match this season have no strength yet and are listed last, by skills. <b>Coverage</b> shows how many have one.</li>
+            <li>A <b>?</b> next to a score means it rests on only one or two events.</li>
             <li><b>Filter by grade</b> for mixed High School / Middle School events.</li>
             <li><b>Export CSV</b> to share the list with your team or build a pick list.</li>
-            <li>Sort by score, autonomous, driver or world rank.</li>
+            <li>Sort by strength, skills score, autonomous, driver or world rank.</li>
           </ul>
         </>
       ),
       images: [
-        img('event-rankings', 1920, 1575, 'Event rankings for Rumble in the Rockies: 112 teams, 77% coverage, 2429A ranked first',
+        img('event-rankings-strength', 1920, 1575, 'Event rankings for Rumble in the Rockies ranked by strength: 112 teams, 99 with a strength score, 1744X ranked first',
           { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
       ],
     },
@@ -173,8 +175,7 @@ const guide: Guide = {
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
     { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
-    { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have.</> },
-    { q: 'Why is a team missing from event rankings?', a: <>The table only lists teams with a skills score this season. The notice above it tells you how many registered teams don&apos;t have one yet.</> },
+    { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have. In event rankings they are listed after the teams that have one, by world skills; the notice above the table tells you how many there are.</> },
   ],
   other: { label: 'VEX IQ guide', href: '/guide/iq' },
 };
