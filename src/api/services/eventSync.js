@@ -21,6 +21,10 @@
 // from the admin page is listed once; its events are all finished, so each
 // gets its final sync and nothing more.
 //
+// After an event's results are synced, `onResults(ev, program, matches)` gets
+// all its matches (every division), e.g. to compute team ratings from them.
+// A failure there is logged and does not fail the sync.
+//
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
@@ -96,7 +100,7 @@ const DUE_EVENTS_SQL = `
  * @param currentSeasons  async () => ({ VRC: seasonId|null, VEXIQ: seasonId|null })
  * @param budget          background API calls per tick
  */
-export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000 }) {
+export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null }) {
   const state = { enabled: false, running: false, lastTick: null, ticks: 0 };
   let timer = null;
 
@@ -239,8 +243,16 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     try {
       if (row.teams_due) await storeTeams(ev.id, row.program, await data.refreshEventTeams(ev));
       if (row.results_due) {
-        for (const d of ev.divisions || []) await data.refreshDivisionResults(ev, d.id);
+        let matches = [];
+        for (const d of ev.divisions || []) matches = matches.concat((await data.refreshDivisionResults(ev, d.id)).matches);
         await pool.query('UPDATE re_events SET results_synced_at = now() WHERE id = $1', [ev.id]);
+        if (onResults) {
+          try {
+            await onResults(ev, row.program, matches);
+          } catch (err) {
+            console.warn(`[event-sync] event ${ev.id}: results hook failed: ${err.message}`);
+          }
+        }
       }
       if (row.awards_due) await storeAwards(ev.id, await data.refreshEventAwards(ev));
       await pool.query(

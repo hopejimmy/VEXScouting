@@ -89,7 +89,7 @@ after(async () => { if (pool) await pool.end(); });
 
 const rows = async (sql, params) => (await pool.query(sql, params)).rows;
 
-async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null } } = {}) {
+async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null } = {}) {
   for (const t of ['re_cache', 're_events', 're_event_teams', 're_event_awards', 're_sync_seasons']) {
     await pool.query(`DROP TABLE IF EXISTS ${t}`);
   }
@@ -99,7 +99,7 @@ async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null } } = {}
   client.attachPool(pool);
   await client.ensureSchema();
   const data = createReData(client);
-  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget });
+  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults });
   await sync.ensureSchema();
   return { client, data, sync };
 }
@@ -164,6 +164,23 @@ test('first round: lists the season and syncs each event by its phase, live firs
   assert.equal(live[0].team.name, 'NEW1');
   assert.equal(calls.length, before, 'served from the refreshed copy');
   routes['/events/1002/divisions/2/rankings'] = [{ rank: 1, team: { id: 10021, name: '1002a' }, wins: 3 }];
+});
+
+test('onResults gets every synced event\'s matches, all divisions; a failing hook does not fail the sync', { skip }, async () => {
+  const seen = [];
+  const { sync } = await setup({
+    onResults: async (ev, program, matches) => {
+      seen.push({ id: ev.id, program, matches: matches.map(m => m.id) });
+      if (ev.id === 1001) throw new Error('boom');
+    },
+  });
+  await sync.tick();
+  assert.deepEqual(seen.sort((a, b) => a.id - b.id), [
+    { id: 1001, program: 'VRC', matches: [1001001] },
+    { id: 1002, program: 'VRC', matches: [1002001, 1002002] },   // both divisions
+  ]);
+  const [r] = await rows('SELECT final_at IS NOT NULL AS final, last_error FROM re_events WHERE id = 1001');
+  assert.deepEqual(r, { final: true, last_error: null });
 });
 
 test('later rounds: nothing is due right away; only what went stale is fetched again', { skip }, async () => {
