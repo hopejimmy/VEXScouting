@@ -238,7 +238,7 @@ function HomeContent() {
               </div>
               <div className="text-center">
                 <div className="text-4xl font-bold bg-gradient-to-r from-purple-600 to-purple-700 bg-clip-text text-transparent">
-                  3
+                  2
                 </div>
                 <div className="text-sm text-gray-600 mt-1">Programs Supported</div>
               </div>

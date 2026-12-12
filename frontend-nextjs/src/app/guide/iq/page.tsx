@@ -115,8 +115,8 @@ const guide: Guide = {
       title: 'Compare teams',
       body: (
         <p>
-          Add up to four teams with the compare icon, then open <b>Compare</b> in the top bar to see their ranks and skills side by side.
-          Your Favorites page keeps a shortlist of teams you follow.
+          Add up to four teams with the compare icon, then open <b>My Teams → Compare</b> in the top bar to see their ranks and skills side by side.
+          <b>Favorites</b>, also under My Teams, keeps a shortlist of teams you follow.
         </p>
       ),
       images: [img('compare', 1920, 1320, 'Comparison of three top VEX IQ teams')],

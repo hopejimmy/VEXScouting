@@ -1,16 +1,51 @@
 'use client';
 
 import Image from 'next/image';
-import { Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen } from 'lucide-react';
+import Link from 'next/link';
+import {
+  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users,
+} from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
-import { useState } from 'react';
-import { Badge } from '@/components/ui/badge';
+import { useState, type ComponentType } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { useAuth } from '@/contexts/AuthContext';
 import LoginModal from '@/components/auth/LoginModal';
+
+type Icon = ComponentType<{ className?: string }>;
+interface NavLink { icon: Icon; label: string; path: string; count?: number }
+
+const menuContent = 'z-[60] min-w-[13rem] rounded-md border border-gray-200 bg-white p-1 shadow-lg';
+const menuItem = 'flex w-full cursor-pointer select-none items-center gap-2 rounded px-3 py-2 text-sm text-gray-700 outline-none '
+  + 'data-[highlighted]:bg-gray-100 data-[highlighted]:text-gray-900 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40';
+const menuSeparator = 'my-1 h-px bg-gray-100';
+const activeButton = 'bg-gradient-to-r from-blue-600 to-purple-600 text-white hover:text-white';
+const idleButton = 'text-gray-600 hover:text-gray-900';
+
+function CountBadge({ count, active = false }: { count: number; active?: boolean }) {
+  if (!count) return null;
+  return (
+    <span className={`ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1 text-xs font-medium ${
+      active ? 'bg-white/20 text-white' : 'bg-blue-100 text-blue-700'}`}>
+      {count}
+    </span>
+  );
+}
+
+/** A link rendered as a menu item (keyboard and click both navigate). */
+function MenuLink({ link, onSelect }: { link: NavLink; onSelect: (path: string) => void }) {
+  const Icon = link.icon;
+  return (
+    <DropdownMenu.Item className={menuItem} onSelect={() => onSelect(link.path)}>
+      <Icon className="h-4 w-4" />
+      <span>{link.label}</span>
+      <CountBadge count={link.count ?? 0} />
+    </DropdownMenu.Item>
+  );
+}
 
 export function Header() {
   const router = useRouter();
@@ -19,76 +54,58 @@ export function Header() {
   const { compareList, clearCompare } = useCompare();
   const { user, isAuthenticated, logout, hasPermission } = useAuth();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isClearOpen, setIsClearOpen] = useState(false);
 
   const hasItemsToClear = favorites.length > 0 || compareList.length > 0;
+  const isActive = (path: string) => (path === '/' ? pathname === '/' : pathname.startsWith(path));
+
+  const teamLinks: NavLink[] = [
+    { icon: Heart, label: 'Favorites', path: '/favorites', count: favorites.length },
+    { icon: GitCompare, label: 'Compare', path: '/compare', count: compareList.length },
+  ];
+  const adminLinks: NavLink[] = [
+    ...(isAuthenticated && hasPermission('upload:create') ? [{ icon: Upload, label: 'Upload', path: '/upload' }] : []),
+    ...(isAuthenticated && hasPermission('admin:access') ? [{ icon: Settings, label: 'Admin', path: '/admin' }] : []),
+  ];
+  const teamsActive = teamLinks.some(l => isActive(l.path));
+  const teamsCount = favorites.length + compareList.length;
+
+  const go = (path: string) => router.push(path);
 
   const clearAllStorage = () => {
     clearFavorites();
     clearCompare();
     localStorage.removeItem('vex-scouting-favorites');
     localStorage.removeItem('vex-scouting-compare');
+    setIsClearOpen(false);
   };
 
   const handleLogout = async () => {
     await logout();
-    setIsUserMenuOpen(false);
     router.push('/');
   };
 
-  const navItems = [
-    {
-      icon: Home,
-      label: 'Home',
-      path: '/',
-      count: 0,
-      permission: null, // Always visible
-    },
-    {
-      icon: Heart,
-      label: 'Favorites',
-      path: '/favorites',
-      count: favorites.length,
-      permission: null, // Always visible - no login required
-    },
-    {
-      icon: GitCompare,
-      label: 'Compare',
-      path: '/compare',
-      count: compareList.length,
-      permission: null, // Always visible - no login required
-    },
-    {
-      icon: BookOpen,
-      label: 'Guide',
-      path: '/guide',
-      count: 0,
-      permission: null,
-      // No room on phones; the footer and the home page link to it
-      hideOnPhone: true,
-    },
-    {
-      icon: Upload,
-      label: 'Upload',
-      path: '/upload',
-      count: 0,
-      permission: 'upload:create',
-    },
-    {
-      icon: Settings,
-      label: 'Admin',
-      path: '/admin',
-      count: 0,
-      permission: 'admin:access',
-    },
-  ];
+  const clearItem = (
+    <DropdownMenu.Item className={`${menuItem} text-red-600 data-[highlighted]:bg-red-50 data-[highlighted]:text-red-700`}
+      disabled={!hasItemsToClear} onSelect={() => setIsClearOpen(true)}>
+      <Trash2 className="h-4 w-4" />
+      <span>Clear saved lists…</span>
+    </DropdownMenu.Item>
+  );
 
-  // Filter navigation items based on permissions
-  const visibleNavItems = navItems.filter(item => {
-    if (!item.permission) return true; // Always show items without permission requirements
-    if (!isAuthenticated) return false; // Hide protected items if not authenticated
-    return hasPermission(item.permission); // Show if user has permission
-  });
+  const topLink = (link: NavLink) => {
+    const Icon = link.icon;
+    const active = isActive(link.path);
+    return (
+      <Button key={link.path} asChild variant={active ? 'default' : 'ghost'} size="sm"
+        className={`flex items-center gap-2 ${active ? activeButton : idleButton}`}>
+        <Link href={link.path} aria-current={active ? 'page' : undefined}>
+          <Icon className="h-4 w-4" />
+          <span>{link.label}</span>
+        </Link>
+      </Button>
+    );
+  };
 
   return (
     <>
@@ -96,142 +113,135 @@ export function Header() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo */}
-            <div 
-              className="flex items-center space-x-3 cursor-pointer"
-              onClick={() => router.push('/')}
-            >
-              <Image
-                src="/icon.svg"
-                alt="VEX Scouting logo"
-                width={32}
-                height={32}
-                className="h-8 w-8"
-                priority
-              />
-              <h1 className="text-xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
+            <Link href="/" className="flex items-center space-x-3" aria-label="VEX Scouting home">
+              <Image src="/icon.svg" alt="VEX Scouting logo" width={32} height={32} className="h-8 w-8" priority />
+              <span className="text-xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
                 VEX Scouting
-              </h1>
-            </div>
+              </span>
+            </Link>
 
-            {/* Navigation */}
-            <nav className="flex items-center space-x-2">
-              {visibleNavItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = item.path === '/' ? pathname === '/' : pathname.startsWith(item.path);
-                
-                return (
-                  <Button
-                    key={item.path}
-                    variant={isActive ? "default" : "ghost"}
-                    size="sm"
-                    onClick={() => router.push(item.path)}
-                    className={`relative ${'hideOnPhone' in item && item.hideOnPhone ? 'hidden sm:flex' : 'flex'} items-center space-x-2 ${
-                      isActive 
-                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white' 
-                        : 'text-gray-600 hover:text-gray-900'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span className="hidden sm:inline">{item.label}</span>
-                    {item.count > 0 && (
-                      <Badge 
-                        variant="secondary" 
-                        className={`ml-1 h-5 w-5 p-0 flex items-center justify-center text-xs ${
-                          isActive 
-                            ? 'bg-white/20 text-white border-white/30' 
-                            : 'bg-blue-100 text-blue-700 border-blue-200'
-                        }`}
-                      >
-                        {item.count}
-                      </Badge>
-                    )}
-                  </Button>
-                );
-              })}
-              
-              {/* Clear Storage Button */}
-              <div className="h-4 w-px bg-gray-200 mx-2" />
-              <TooltipProvider>
-                <Tooltip content={hasItemsToClear ? "Clear favorites and compare lists" : "No items to clear"}>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={clearAllStorage}
-                    disabled={!hasItemsToClear}
-                    className={`${
-                      hasItemsToClear 
-                        ? 'text-red-600 hover:text-red-700 hover:bg-red-50' 
-                        : 'text-gray-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </Button>
-                </Tooltip>
-              </TooltipProvider>
+            {/* Desktop and tablet */}
+            <nav className="hidden sm:flex items-center gap-1" aria-label="Main">
+              {topLink({ icon: Home, label: 'Home', path: '/' })}
 
-              {/* Authentication Section */}
+              <DropdownMenu.Root modal={false}>
+                <DropdownMenu.Trigger asChild>
+                  <Button variant={teamsActive ? 'default' : 'ghost'} size="sm"
+                    className={`flex items-center gap-2 ${teamsActive ? activeButton : idleButton}`}>
+                    <Users className="h-4 w-4" />
+                    <span>My Teams</span>
+                    <CountBadge count={teamsCount} active={teamsActive} />
+                    <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                  </Button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content align="start" sideOffset={6} className={menuContent}>
+                    {teamLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                    <DropdownMenu.Separator className={menuSeparator} />
+                    {clearItem}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+
+              {topLink({ icon: BookOpen, label: 'Guide', path: '/guide' })}
+
               <div className="h-4 w-px bg-gray-200 mx-2" />
               {isAuthenticated ? (
-                <div className="relative">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                    className="flex items-center space-x-2 text-gray-600 hover:text-gray-900"
-                  >
-                    <User className="w-4 h-4" />
-                    <span className="hidden sm:inline">{user?.username}</span>
-                    <span className="text-xs bg-blue-100 text-blue-700 px-2 py-1 rounded-full">
-                      {user?.role}
-                    </span>
-                  </Button>
-
-                  {/* User Dropdown Menu */}
-                  {isUserMenuOpen && (
-                    <div className="absolute right-0 mt-2 w-48 bg-white rounded-md shadow-lg border border-gray-200 py-1 z-50">
-                      <div className="px-4 py-2 border-b border-gray-100">
+                <DropdownMenu.Root modal={false}>
+                  <DropdownMenu.Trigger asChild>
+                    <Button variant="ghost" size="sm" className={`flex items-center gap-2 ${idleButton}`}>
+                      <User className="h-4 w-4" />
+                      <span className="max-w-[8rem] truncate">{user?.username}</span>
+                      <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{user?.role}</span>
+                      <ChevronDown className="h-3.5 w-3.5 opacity-70" />
+                    </Button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content align="end" sideOffset={6} className={menuContent}>
+                      <div className="px-3 py-2">
                         <p className="text-sm font-medium text-gray-900">{user?.username}</p>
                         <p className="text-xs text-gray-500">{user?.email}</p>
                       </div>
-                      <button
-                        onClick={handleLogout}
-                        className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center space-x-2"
-                      >
-                        <LogOut className="w-4 h-4" />
+                      <DropdownMenu.Separator className={menuSeparator} />
+                      {adminLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                      {adminLinks.length > 0 && <DropdownMenu.Separator className={menuSeparator} />}
+                      <DropdownMenu.Item className={menuItem} onSelect={handleLogout}>
+                        <LogOut className="h-4 w-4" />
                         <span>Sign Out</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                      </DropdownMenu.Item>
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
               ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsLoginModalOpen(true)}
-                  className="flex items-center space-x-2 text-gray-600 hover:text-gray-900"
-                >
-                  <LogIn className="w-4 h-4" />
-                  <span className="hidden sm:inline">Sign In</span>
+                <Button variant="ghost" size="sm" onClick={() => setIsLoginModalOpen(true)}
+                  className={`flex items-center gap-2 ${idleButton}`}>
+                  <LogIn className="h-4 w-4" />
+                  <span>Sign In</span>
                 </Button>
               )}
             </nav>
+
+            {/* Phone: everything in one menu */}
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger asChild>
+                <Button variant="ghost" size="sm" className={`sm:hidden relative ${idleButton}`} aria-label="Menu">
+                  <Menu className="h-5 w-5" />
+                  {teamsCount > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-blue-600" />}
+                </Button>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content align="end" sideOffset={6} className={`${menuContent} w-60`}>
+                  <MenuLink link={{ icon: Home, label: 'Home', path: '/' }} onSelect={go} />
+                  <DropdownMenu.Label className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                    My Teams
+                  </DropdownMenu.Label>
+                  {teamLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                  {clearItem}
+                  <DropdownMenu.Separator className={menuSeparator} />
+                  <MenuLink link={{ icon: BookOpen, label: 'Guide', path: '/guide' }} onSelect={go} />
+                  <DropdownMenu.Separator className={menuSeparator} />
+                  {adminLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                  {isAuthenticated ? (
+                    <DropdownMenu.Item className={menuItem} onSelect={handleLogout}>
+                      <LogOut className="h-4 w-4" />
+                      <span>Sign Out{user?.username ? ` (${user.username})` : ''}</span>
+                    </DropdownMenu.Item>
+                  ) : (
+                    <DropdownMenu.Item className={menuItem} onSelect={() => setIsLoginModalOpen(true)}>
+                      <LogIn className="h-4 w-4" />
+                      <span>Sign In</span>
+                    </DropdownMenu.Item>
+                  )}
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
           </div>
         </div>
       </header>
 
-      {/* Login Modal */}
-      <LoginModal 
-        isOpen={isLoginModalOpen} 
-        onClose={() => setIsLoginModalOpen(false)} 
-      />
+      <LoginModal isOpen={isLoginModalOpen} onClose={() => setIsLoginModalOpen(false)} />
 
-      {/* Click outside to close user menu */}
-      {isUserMenuOpen && (
-        <div 
-          className="fixed inset-0 z-40" 
-          onClick={() => setIsUserMenuOpen(false)}
-        />
-      )}
+      {/* Clearing used to happen on one click; now it asks first */}
+      <Dialog.Root open={isClearOpen} onOpenChange={setIsClearOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/40" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg bg-white p-5 shadow-xl">
+            <Dialog.Title className="text-base font-semibold text-gray-900">Clear saved lists?</Dialog.Title>
+            <Dialog.Description className="mt-2 text-sm text-gray-600">
+              This removes {favorites.length} favorite{favorites.length === 1 ? '' : 's'} and {compareList.length} team
+              {compareList.length === 1 ? '' : 's'} in Compare from this browser. It can&apos;t be undone.
+            </Dialog.Description>
+            <div className="mt-5 flex justify-end gap-2">
+              <Dialog.Close asChild>
+                <Button variant="outline" size="sm">Cancel</Button>
+              </Dialog.Close>
+              <Button size="sm" className="bg-red-600 text-white hover:bg-red-700" onClick={clearAllStorage}>
+                Clear
+              </Button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </>
   );
-} 
+}
