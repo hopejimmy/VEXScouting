@@ -6,10 +6,11 @@ import {
   Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users,
 } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
-import { useState, type ComponentType } from 'react';
+import { useRef, useState, type ComponentType } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -19,8 +20,9 @@ type Icon = ComponentType<{ className?: string }>;
 interface NavLink { icon: Icon; label: string; path: string; count?: number }
 
 const menuContent = 'z-[60] min-w-[13rem] rounded-md border border-gray-200 bg-white p-1 shadow-lg';
-const menuItem = 'flex w-full cursor-pointer select-none items-center gap-2 rounded px-3 py-2 text-sm text-gray-700 outline-none '
-  + 'data-[highlighted]:bg-gray-100 data-[highlighted]:text-gray-900 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40';
+const menuItem = 'flex w-full min-w-0 cursor-pointer select-none items-center gap-2 rounded px-3 py-2 text-sm text-gray-700 outline-none '
+  + 'data-[highlighted]:bg-gray-100 data-[highlighted]:text-gray-900 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-40 '
+  + '[&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0';
 const menuSeparator = 'my-1 h-px bg-gray-100';
 const activeButton = 'bg-gradient-to-r from-blue-600 to-purple-600 text-white hover:text-white';
 const idleButton = 'text-gray-600 hover:text-gray-900';
@@ -35,14 +37,16 @@ function CountBadge({ count, active = false }: { count: number; active?: boolean
   );
 }
 
-/** A link rendered as a menu item (keyboard and click both navigate). */
-function MenuLink({ link, onSelect }: { link: NavLink; onSelect: (path: string) => void }) {
+/** A real link as a menu item: Enter or click navigates, and it opens in a new tab like any link. */
+function MenuLink({ link, current }: { link: NavLink; current: boolean }) {
   const Icon = link.icon;
   return (
-    <DropdownMenu.Item className={menuItem} onSelect={() => onSelect(link.path)}>
-      <Icon className="h-4 w-4" />
-      <span>{link.label}</span>
-      <CountBadge count={link.count ?? 0} />
+    <DropdownMenu.Item asChild className={menuItem}>
+      <Link href={link.path} aria-current={current ? 'page' : undefined}>
+        <Icon />
+        <span className="truncate">{link.label}</span>
+        <CountBadge count={link.count ?? 0} />
+      </Link>
     </DropdownMenu.Item>
   );
 }
@@ -55,6 +59,9 @@ export function Header() {
   const { user, isAuthenticated, logout, hasPermission } = useAuth();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isClearOpen, setIsClearOpen] = useState(false);
+  // The dialog opens from a menu that closes; focus goes back to that menu's button
+  const teamsTriggerRef = useRef<HTMLButtonElement>(null);
+  const phoneTriggerRef = useRef<HTMLButtonElement>(null);
 
   const hasItemsToClear = favorites.length > 0 || compareList.length > 0;
   const isActive = (path: string) => (path === '/' ? pathname === '/' : pathname.startsWith(path));
@@ -70,8 +77,6 @@ export function Header() {
   const teamsActive = teamLinks.some(l => isActive(l.path));
   const teamsCount = favorites.length + compareList.length;
 
-  const go = (path: string) => router.push(path);
-
   const clearAllStorage = () => {
     clearFavorites();
     clearCompare();
@@ -86,12 +91,13 @@ export function Header() {
   };
 
   const clearItem = (
-    <DropdownMenu.Item className={`${menuItem} text-red-600 data-[highlighted]:bg-red-50 data-[highlighted]:text-red-700`}
+    <DropdownMenu.Item className={cn(menuItem, 'text-red-600 data-[highlighted]:bg-red-50 data-[highlighted]:text-red-700')}
       disabled={!hasItemsToClear} onSelect={() => setIsClearOpen(true)}>
-      <Trash2 className="h-4 w-4" />
-      <span>Clear saved lists…</span>
+      <Trash2 />
+      <span className="truncate">Clear saved lists…</span>
     </DropdownMenu.Item>
   );
+  const menuLink = (link: NavLink) => <MenuLink key={link.path} link={link} current={isActive(link.path)} />;
 
   const topLink = (link: NavLink) => {
     const Icon = link.icon;
@@ -113,7 +119,7 @@ export function Header() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo */}
-            <Link href="/" className="flex items-center space-x-3" aria-label="VEX Scouting home">
+            <Link href="/" className="flex shrink-0 items-center space-x-3 whitespace-nowrap" aria-label="VEX Scouting home">
               <Image src="/icon.svg" alt="VEX Scouting logo" width={32} height={32} className="h-8 w-8" priority />
               <span className="text-xl font-bold bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
                 VEX Scouting
@@ -121,12 +127,13 @@ export function Header() {
             </Link>
 
             {/* Desktop and tablet */}
-            <nav className="hidden sm:flex items-center gap-1" aria-label="Main">
+            <nav className="hidden md:flex items-center gap-1" aria-label="Main">
               {topLink({ icon: Home, label: 'Home', path: '/' })}
 
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
-                  <Button variant={teamsActive ? 'default' : 'ghost'} size="sm"
+                  <Button ref={teamsTriggerRef} variant={teamsActive ? 'default' : 'ghost'} size="sm"
+                    aria-label={teamsCount ? `My Teams, ${teamsCount} saved` : 'My Teams'}
                     className={`flex items-center gap-2 ${teamsActive ? activeButton : idleButton}`}>
                     <Users className="h-4 w-4" />
                     <span>My Teams</span>
@@ -136,7 +143,7 @@ export function Header() {
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content align="start" sideOffset={6} className={menuContent}>
-                    {teamLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                    {teamLinks.map(menuLink)}
                     <DropdownMenu.Separator className={menuSeparator} />
                     {clearItem}
                   </DropdownMenu.Content>
@@ -149,24 +156,24 @@ export function Header() {
               {isAuthenticated ? (
                 <DropdownMenu.Root modal={false}>
                   <DropdownMenu.Trigger asChild>
-                    <Button variant="ghost" size="sm" className={`flex items-center gap-2 ${idleButton}`}>
+                    <Button variant="ghost" size="sm" aria-label={`Account: ${user?.username ?? ''}`} className={`flex items-center gap-2 ${idleButton}`}>
                       <User className="h-4 w-4" />
-                      <span className="max-w-[8rem] truncate">{user?.username}</span>
-                      <span className="text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{user?.role}</span>
+                      <span className="hidden lg:inline max-w-[8rem] truncate">{user?.username}</span>
+                      <span className="hidden lg:inline text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{user?.role}</span>
                       <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                     </Button>
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Portal>
                     <DropdownMenu.Content align="end" sideOffset={6} className={menuContent}>
-                      <div className="px-3 py-2">
-                        <p className="text-sm font-medium text-gray-900">{user?.username}</p>
-                        <p className="text-xs text-gray-500">{user?.email}</p>
+                      <div className="max-w-[16rem] px-3 py-2">
+                        <p className="truncate text-sm font-medium text-gray-900">{user?.username}</p>
+                        <p className="truncate text-xs text-gray-500">{user?.email}</p>
                       </div>
                       <DropdownMenu.Separator className={menuSeparator} />
-                      {adminLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                      {adminLinks.map(menuLink)}
                       {adminLinks.length > 0 && <DropdownMenu.Separator className={menuSeparator} />}
                       <DropdownMenu.Item className={menuItem} onSelect={handleLogout}>
-                        <LogOut className="h-4 w-4" />
+                        <LogOut />
                         <span>Sign Out</span>
                       </DropdownMenu.Item>
                     </DropdownMenu.Content>
@@ -184,31 +191,33 @@ export function Header() {
             {/* Phone: everything in one menu */}
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
-                <Button variant="ghost" size="sm" className={`sm:hidden relative ${idleButton}`} aria-label="Menu">
+                <Button ref={phoneTriggerRef} variant="ghost" className={`md:hidden relative h-10 w-10 p-0 ${idleButton}`}
+                  aria-label={teamsCount ? `Menu, ${teamsCount} saved teams` : 'Menu'}>
                   <Menu className="h-5 w-5" />
-                  {teamsCount > 0 && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-blue-600" />}
+                  {teamsCount > 0 && <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-blue-600" />}
                 </Button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
-                <DropdownMenu.Content align="end" sideOffset={6} className={`${menuContent} w-60`}>
-                  <MenuLink link={{ icon: Home, label: 'Home', path: '/' }} onSelect={go} />
+                <DropdownMenu.Content align="end" sideOffset={6}
+                  className={`${menuContent} w-60 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto`}>
+                  {menuLink({ icon: Home, label: 'Home', path: '/' })}
                   <DropdownMenu.Label className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                     My Teams
                   </DropdownMenu.Label>
-                  {teamLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                  {teamLinks.map(menuLink)}
                   {clearItem}
                   <DropdownMenu.Separator className={menuSeparator} />
-                  <MenuLink link={{ icon: BookOpen, label: 'Guide', path: '/guide' }} onSelect={go} />
+                  {menuLink({ icon: BookOpen, label: 'Guide', path: '/guide' })}
                   <DropdownMenu.Separator className={menuSeparator} />
-                  {adminLinks.map(l => <MenuLink key={l.path} link={l} onSelect={go} />)}
+                  {adminLinks.map(menuLink)}
                   {isAuthenticated ? (
                     <DropdownMenu.Item className={menuItem} onSelect={handleLogout}>
-                      <LogOut className="h-4 w-4" />
-                      <span>Sign Out{user?.username ? ` (${user.username})` : ''}</span>
+                      <LogOut />
+                      <span className="truncate">Sign Out{user?.username ? ` (${user.username})` : ''}</span>
                     </DropdownMenu.Item>
                   ) : (
                     <DropdownMenu.Item className={menuItem} onSelect={() => setIsLoginModalOpen(true)}>
-                      <LogIn className="h-4 w-4" />
+                      <LogIn />
                       <span>Sign In</span>
                     </DropdownMenu.Item>
                   )}
@@ -225,7 +234,13 @@ export function Header() {
       <Dialog.Root open={isClearOpen} onOpenChange={setIsClearOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[70] bg-black/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg bg-white p-5 shadow-xl">
+          <Dialog.Content
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              const visible = [teamsTriggerRef.current, phoneTriggerRef.current].find(b => b && b.offsetParent !== null);
+              visible?.focus();
+            }}
+            className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-lg bg-white p-5 shadow-xl">
             <Dialog.Title className="text-base font-semibold text-gray-900">Clear saved lists?</Dialog.Title>
             <Dialog.Description className="mt-2 text-sm text-gray-600">
               This removes {favorites.length} favorite{favorites.length === 1 ? '' : 's'} and {compareList.length} team
