@@ -21,6 +21,7 @@ import { startDailyRefresh, startSeasonSync, startGradeBackfill, jobState, SKILL
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
 import { buildEventRankings } from './services/eventRankings.js';
+import { supportedPrograms, FALLBACK_PROGRAMS, SUPPORTED_MATCH_TYPES } from './services/programs.js';
 import { re, ReError } from './services/reClient.js';
 import { reData } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
@@ -373,7 +374,7 @@ async function listOrEmpty(promise, what) {
 async function forSkillsPrograms(matchType, season, fn) {
   if (matchType) return fn(matchType, await resolveSkillsSeason(matchType, season));
   const all = [];
-  for (const mt of ['VRC', 'VEXIQ', 'VEXU']) {
+  for (const mt of SUPPORTED_MATCH_TYPES) {
     all.push(...await fn(mt, await resolveSkillsSeason(mt)));
   }
   return all;
@@ -1393,9 +1394,8 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
   const matchType = req.body.matchType || 'VRC';
 
   // Validate matchType
-  const validMatchTypes = ['VRC', 'VEXIQ', 'VEXU'];
-  if (!validMatchTypes.includes(matchType)) {
-    return res.status(400).json({ error: 'Invalid match type. Must be one of: VRC, VEXIQ, VEXU' });
+  if (!SUPPORTED_MATCH_TYPES.includes(matchType)) {
+    return res.status(400).json({ error: `Invalid match type. Must be one of: ${SUPPORTED_MATCH_TYPES.join(', ')}` });
   }
 
   // Season the rows belong to: the given seasonId, else the program's current season.
@@ -2016,39 +2016,15 @@ app.get('/api/seasons', async (req, res) => {
   }
 });
 
-// Get available programs/match types
+// Programs for the upload page: only the ones VEX Scouting supports (V5 and IQ)
 app.get('/api/programs', async (req, res) => {
   try {
-    const programs = await reData.programs();
-
-    // Filter for VEX programs and transform
-    const vexPrograms = programs
-      .filter(program => program.name.includes('VEX'))
-      .map(program => ({
-        id: program.id,
-        name: program.name,
-        code: program.code || getMatchTypeFromName(program.name)
-      }));
-
-    res.json(vexPrograms);
+    res.json(supportedPrograms(await reData.programs()));
   } catch (error) {
     console.error('Error fetching programs:', error);
-    // Return default programs if API fails
-    res.json([
-      { id: 1, name: 'VEX V5 Robotics Competition', code: 'VRC' },
-      { id: 4, name: 'VEX IQ Robotics Competition', code: 'VEXIQ' },
-      { id: 41, name: 'VEX U Robotics Competition', code: 'VEXU' }
-    ]);
+    res.json(FALLBACK_PROGRAMS);
   }
 });
-
-// Helper function to extract match type from program name
-function getMatchTypeFromName(programName) {
-  if (programName.includes('VEX IQ') || programName.includes('VEXIQ')) return 'VEXIQ';
-  if (programName.includes('VEX U') || programName.includes('VEXU')) return 'VEXU';
-  if (programName.includes('VEX V5') || programName.includes('VRC')) return 'VRC';
-  return 'VRC'; // Default
-}
 
 // Admin Routes - All require admin role
 

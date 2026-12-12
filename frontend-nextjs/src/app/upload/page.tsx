@@ -44,6 +44,15 @@ function UploadPageContent() {
         setIsClient(true);
     }, []);
 
+    // Keep the selection on a listed program: the select would otherwise show the
+    // first option while the form uploads under a program that isn't listed
+    useEffect(() => {
+        if (programs.length && !programs.some(p => p.code === selectedMatchType)) {
+            setSelectedMatchType(programs[0].code);
+            setSelectedSeasonId('');
+        }
+    }, [programs, selectedMatchType]);
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             setFile(e.target.files[0]);
@@ -128,7 +137,7 @@ function UploadPageContent() {
                     <div className="mb-6">
                         <h2 className="text-lg font-semibold mb-2">Instructions:</h2>
                         <ol className="list-decimal list-inside space-y-2 text-gray-700">
-                            <li>Select the match type for your data (VEXIQ, VRC, or VEXU)</li>
+                            <li>Select the match type for your data (VRC or VEXIQ)</li>
                             <li>Prepare a CSV file with the following headers:
                                 <code className="block bg-gray-50 p-2 mt-1 rounded text-sm">
                                     Rank,Score,Autonomous Coding Skills,Driver Skills,Highest Autonomous Coding Skills,Highest Driver Skills,Team Number,Team Name,Organization

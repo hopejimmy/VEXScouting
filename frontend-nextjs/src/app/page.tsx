@@ -313,7 +313,7 @@ function HomeContent() {
                     <div className="text-2xl mb-2">🎯</div>
                     <div className="font-semibold text-purple-700 mb-2">Multi-Program Support</div>
                     <p className="text-sm text-gray-600">
-                      Track VRC, VEXIQ, and VEXU teams in one unified platform
+                      Track VRC and VEX IQ teams in one unified platform
                     </p>
                   </div>
                   <div className="text-center">
