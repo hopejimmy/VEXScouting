@@ -2,14 +2,12 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
-import { GitCompare, Trash2, Heart, Trophy, Building, MapPin, Filter } from 'lucide-react';
+import { GitCompare, Trash2, Heart, Trophy, Filter } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { RankBadge } from '@/components/RankBadge';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Tooltip, TooltipProvider } from '@/components/ui/tooltip';
 import { Header } from '@/components/navigation/Header';
 import { Footer } from '@/components/navigation/Footer';
 import { useCompare } from '@/contexts/CompareContext';
@@ -33,7 +31,7 @@ export default function ComparePage() {
 
 function CompareContent() {
   const router = useRouter();
-  const { compareList, removeFromCompare, clearCompare } = useCompare();
+  const { compareList, removeFromCompare } = useCompare();
   const { addToFavorites, removeFromFavorites, isFavorite } = useFavorites();
   const [mounted, setMounted] = useState(false);
 

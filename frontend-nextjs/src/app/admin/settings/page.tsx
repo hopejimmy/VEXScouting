@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Settings, Save, Key, Globe, Database, Shield, Mail, Bell } from 'lucide-react';
-import { useAuth } from '@/contexts/AuthContext';
+import { ArrowLeft, Save, Key, Globe, Shield, Mail, Bell } from 'lucide-react';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 
 interface SystemSettings {
@@ -21,7 +20,6 @@ interface SystemSettings {
 
 function SystemSettingsContent() {
   const router = useRouter();
-  const { user } = useAuth();
   const [settings, setSettings] = useState<SystemSettings>({
     robotevents_api_token: '',
     current_season_id: '190',

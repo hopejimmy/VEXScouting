@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Database, Activity, HardDrive, Users, FileText, RefreshCw, AlertTriangle, CheckCircle, Play, Code } from 'lucide-react';
-import { useAuth } from '@/contexts/AuthContext';
+import { ArrowLeft, Database, Activity, HardDrive, FileText, RefreshCw, AlertTriangle, CheckCircle, Play, Code } from 'lucide-react';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 
 interface DatabaseStats {
@@ -28,7 +27,6 @@ interface DatabaseStats {
 
 function DatabaseStatusContent() {
   const router = useRouter();
-  const { user } = useAuth();
   const [stats, setStats] = useState<DatabaseStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);

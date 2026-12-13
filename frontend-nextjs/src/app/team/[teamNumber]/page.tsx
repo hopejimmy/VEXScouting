@@ -1,19 +1,16 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Trophy, Users, MapPin, Building, Award, Heart, GitCompare } from 'lucide-react';
+import { ArrowLeft, Trophy, Users, MapPin, Building, Heart, GitCompare } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { RankBadge } from '@/components/RankBadge';
-import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
-import { getTeamGradient } from '@/utils/gradients';
 import type { Team } from '@/types/skills';
 import { useTeam } from '@/hooks/useTeam';
 import { useTeamEvents } from '@/hooks/useTeamEvents';
