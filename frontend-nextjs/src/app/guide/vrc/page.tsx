@@ -153,8 +153,8 @@ const guide: Guide = {
       title: 'Compare teams',
       body: (
         <p>
-          Add up to four teams with the compare icon, then open <b>Compare</b> in the top bar. You get their ranks and skills side by side,
-          which helps when choosing alliance partners. Your Favorites page keeps a shortlist of teams you follow.
+          Add up to four teams with the compare icon, then open <b>My Teams → Compare</b> in the top bar. You get their ranks and skills side by side,
+          which helps when choosing alliance partners. <b>Favorites</b>, also under My Teams, keeps a shortlist of teams you follow.
         </p>
       ),
       images: [img('compare', 1920, 1320, 'Comparison of teams 2429A, 11111Y and 8737M')],

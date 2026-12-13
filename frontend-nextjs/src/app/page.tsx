@@ -149,7 +149,7 @@ function HomeContent() {
         <Header />
         <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="text-center">
-            <h2 className="text-4xl font-bold text-gray-900 mb-4">Find VEX Teams</h2>
+            <h1 className="text-4xl font-bold text-gray-900 mb-4">Find VEX Teams</h1>
             <p className="text-xl text-gray-600">Search and compare team performances across competitions</p>
           </div>
         </main>
@@ -170,9 +170,9 @@ function HomeContent() {
           transition={{ duration: 0.6 }}
           className="text-center mb-12"
         >
-          <h2 className="text-4xl font-bold text-gray-900 mb-4">
+          <h1 className="text-4xl font-bold text-gray-900 mb-4">
             Find VEX Teams
-          </h2>
+          </h1>
           <p className="text-xl text-gray-600 mb-8">
             Search and compare team performances across competitions
           </p>
@@ -238,7 +238,7 @@ function HomeContent() {
               </div>
               <div className="text-center">
                 <div className="text-4xl font-bold bg-gradient-to-r from-purple-600 to-purple-700 bg-clip-text text-transparent">
-                  3
+                  2
                 </div>
                 <div className="text-sm text-gray-600 mt-1">Programs Supported</div>
               </div>
@@ -467,7 +467,7 @@ export default function Home() {
         <Header />
         <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="text-center">
-            <h2 className="text-4xl font-bold text-gray-900 mb-4">Find VEX Teams</h2>
+            <h1 className="text-4xl font-bold text-gray-900 mb-4">Find VEX Teams</h1>
             <p className="text-xl text-gray-600">Search and compare team performances across competitions</p>
           </div>
         </main>
