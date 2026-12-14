@@ -3,7 +3,7 @@ import { GuideArticle, type Guide } from '@/components/guide/GuideArticle';
 
 export const metadata: Metadata = {
   title: 'VEX IQ User Guide · VEX Scouting',
-  description: 'A five-minute tour of VEX Scouting for VEX IQ teams: teamwork partner insights, event scouting, skills rankings and team comparison.',
+  description: 'A five-minute tour of VEX Scouting for VEX IQ teams: teamwork partner insights, event scouting, partner notes, skills rankings and team comparison.',
 };
 
 const img = (name: string, width: number, height: number, alt: string, extra: Partial<{ caption: string; maxWidth: number }> = {}) =>
@@ -23,7 +23,7 @@ const guide: Guide = {
     { title: 'Know your partners', text: 'Every teamwork match shows your partner’s world rank and best driver skill.', stepId: 'teamwork' },
     { title: 'Scout an upcoming event', text: 'Every registered team, ranked by world skills, the moment registration opens.', stepId: 'scout' },
     { title: 'Ranks by grade', text: 'Elementary and Middle School teams are ranked within their own grade.', stepId: 'search' },
-    { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other.', stepId: 'compare' },
+    { title: 'Partner notes', text: 'Note how each team plays with a partner, so you can plan together when you are paired.', stepId: 'notes' },
   ],
   steps: [
     {
@@ -102,6 +102,7 @@ const guide: Guide = {
             <li><b>Filter by grade</b> for blended Elementary / Middle School events.</li>
             <li><b>Export CSV</b> to share the list with your team or coach.</li>
             <li>Sort by score, autonomous, driver or world rank.</li>
+            <li><b>Scout this event</b> opens your notes on its teams (next step).</li>
           </ul>
         </>
       ),
@@ -109,6 +110,32 @@ const guide: Guide = {
         img('event-rankings', 1920, 1575, 'Event rankings for Ignite the Northwest: 57 teams, 93% coverage, 95014X ranked first',
           { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
       ],
+    },
+    {
+      id: 'notes',
+      title: 'Partner notes',
+      unique: true,
+      body: (
+        <>
+          <p>
+            In VEX IQ you can&apos;t choose your partners, but you can be ready for them. Press <b>Scout this event</b> on the event rankings page
+            (or open <b>My Teams → Scouting</b>) to keep notes on every team at the event, including those without a skills score yet:
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>My rating</b> from 1 to 5 stars, <b>strength</b> and <b>weakness</b> tags such as <i>Good communication</i> or <i>Needs clear plan</i>, and free notes.</li>
+            <li>Notes from <b>earlier events</b> show while you edit, so you remember a team you played with before.</li>
+            <li>Before a match, find your partner, check your notes and agree on a plan that suits both robots.</li>
+          </ul>
+          <p>
+            Notes are saved in your browser. Press <b>Share notes</b> to send them to a teammate or coach, who presses <b>Import</b>;
+            when you both noted the same team, the newer note is kept.
+          </p>
+        </>
+      ),
+      images: [
+        img('scouting', 1920, 1350, 'Partner notes for a VEX IQ event: teams with star ratings and strength tags'),
+      ],
+      tip: <>Write a line right after each teamwork match while it&apos;s fresh: what went well together, and what to change next time.</>,
     },
     {
       id: 'compare',
@@ -136,7 +163,8 @@ const guide: Guide = {
   ],
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
-    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
+    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, your compare list and your partner notes are saved in your browser on this device.</> },
+    { q: 'Who can see my notes?', a: <>Only you: they stay in your browser and are never sent to the site. Clearing your browser data removes them, so use <b>Share all notes</b> on the Scouting page now and then to keep a copy.</> },
     { q: 'Why is there no win prediction for VEX IQ?', a: <>Teamwork matches are cooperative: both teams share the score, so there is no opponent to predict against. Partner ranks and driver skills are the more useful signal.</> },
     { q: 'Why is a team missing from event rankings?', a: <>The table only lists teams with a skills score this season. The notice above it tells you how many registered teams don&apos;t have one yet.</> },
   ],

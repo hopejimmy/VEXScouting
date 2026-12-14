@@ -1749,6 +1749,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
       return res.json({
         eventId: parseInt(eventId),
         eventName: eventInfo?.name || 'Unknown Event',
+        eventStart: eventInfo?.start || null,
         matchType,
         divisionPending,
         teamsUpdatedAt,
@@ -1770,7 +1771,8 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
 
     // Step 3: Ranking (VRC: every registered team, by strength; otherwise
     // teams with skills scores, by skills)
-    const rankings = buildEventRankings({ teams: filteredTeams, skillsRows, perfRows });
+    // teams=all: every registered team even without a score (the scouting page)
+    const rankings = buildEventRankings({ teams: filteredTeams, skillsRows, perfRows, allTeams: req.query.teams === 'all' });
     const teamsWithStrength = rankings.filter(r => r.strength != null).length;
     const teamsWithSkills = skillsRows.length;
     const teamsWithRankings = rankedBy === 'strength' ? teamsWithStrength : teamsWithSkills;
@@ -1786,6 +1788,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     res.json({
       eventId: parseInt(eventId),
       eventName: eventInfo?.name || 'Unknown Event',
+      eventStart: eventInfo?.start || null,
       matchType,
       seasonId,
       grade: grade || 'All',

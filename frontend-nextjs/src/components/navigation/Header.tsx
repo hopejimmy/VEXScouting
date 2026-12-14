@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import {
-  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users,
+  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList,
 } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useRef, useState, type ComponentType } from 'react';
@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { useScouting } from '@/contexts/ScoutingContext';
 import LoginModal from '@/components/auth/LoginModal';
 
 type Icon = ComponentType<{ className?: string }>;
@@ -57,6 +58,7 @@ export function Header() {
   const { favorites, clearFavorites } = useFavorites();
   const { compareList, clearCompare } = useCompare();
   const { user, isAuthenticated, logout, hasPermission } = useAuth();
+  const { store: scoutingStore } = useScouting();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isClearOpen, setIsClearOpen] = useState(false);
   // The dialog opens from a menu that closes; focus goes back to that menu's button
@@ -69,6 +71,7 @@ export function Header() {
   const teamLinks: NavLink[] = [
     { icon: Heart, label: 'Favorites', path: '/favorites', count: favorites.length },
     { icon: GitCompare, label: 'Compare', path: '/compare', count: compareList.length },
+    { icon: ClipboardList, label: 'Scouting', path: '/scout', count: Object.keys(scoutingStore.events).length },
   ];
   const adminLinks: NavLink[] = [
     ...(isAuthenticated && hasPermission('upload:create') ? [{ icon: Upload, label: 'Upload', path: '/upload' }] : []),

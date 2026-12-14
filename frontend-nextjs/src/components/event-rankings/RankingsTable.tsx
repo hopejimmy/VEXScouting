@@ -6,6 +6,8 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { TierChip } from '@/components/team/TierChip';
 import type { EventRanking } from '@/types/skills';
+import { RatingDisplay } from '@/components/scouting/RatingStars';
+import type { TeamNote } from '@/lib/scouting';
 
 export type RankBy = 'strength' | 'skills';
 
@@ -16,6 +18,8 @@ interface RankingsTableProps {
   rankBy: RankBy;
   // Show the Strength column (VRC)
   showStrength: boolean;
+  // My scouting notes at this event, by team number (upper case)
+  notes?: Record<string, TeamNote>;
 }
 
 type SortField = 'rank' | 'strength' | 'worldRank' | 'combinedScore' | 'autonomousSkills' | 'driverSkills';
@@ -61,7 +65,7 @@ export function sortRankings(rankings: EventRanking[], rankBy: RankBy, field: So
 
 const dash = <span className="text-gray-400">—</span>;
 
-export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength }: RankingsTableProps) {
+export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, notes }: RankingsTableProps) {
   const [sortField, setSortField] = useState<SortField>('rank');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
@@ -169,6 +173,12 @@ export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength }:
                     <div className="flex flex-col">
                       <span className="font-semibold text-gray-900">{team.teamNumber}</span>
                       <span className="text-sm text-gray-600">{team.teamName}</span>
+                      {notes?.[team.teamNumber.toUpperCase()] && (
+                        <span className="mt-0.5" title={notes[team.teamNumber.toUpperCase()].note || 'My scouting note'}>
+                          <RatingDisplay rating={notes[team.teamNumber.toUpperCase()].rating} size="xs" />
+                          {notes[team.teamNumber.toUpperCase()].rating == null && <span className="text-xs text-amber-700">Noted</span>}
+                        </span>
+                      )}
                     </div>
                   </td>
                   {showStrength && (
