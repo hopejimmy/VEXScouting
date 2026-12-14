@@ -25,6 +25,8 @@ export interface EventScouting {
   season: string | null;
   start: string | null;       // ISO, event start
   teams: Record<string, TeamNote>;   // by team number, upper case
+  // When a team's note was deleted, so an import of an older copy doesn't bring it back
+  deleted: Record<string, string>;
   pickList: string[];         // VRC: alliance pick order
   unavailable: string[];      // VRC: already picked by others / captains
   pickUpdatedAt: string | null;
@@ -39,6 +41,10 @@ export interface ScoutingStore {
 export const STORAGE_KEY = 'vex-scouting-notes';
 export const NOTE_MAX = 2000;
 export const TAG_MAX = 40;
+// Limits that keep a bad or huge file from filling the browser's storage
+export const IMPORT_MAX_BYTES = 2_000_000;
+const EVENTS_MAX = 500;
+const TEAMS_MAX = 400;      // per event (the largest events have ~250 teams)
 
 // Generic words that fit any season's game
 export const TAGS: Record<ScoutProgram, { strengths: string[]; weaknesses: string[] }> = {
@@ -62,7 +68,10 @@ const iso = (v: unknown) => (typeof v === 'string' && !Number.isNaN(Date.parse(v
 const tags = (v: unknown) => (Array.isArray(v)
   ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(t => t.trim().slice(0, TAG_MAX)).filter(Boolean))].slice(0, 20)
   : []);
-const teamList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(teamKey).filter(Boolean))] : []);
+const validTeam = (t: string) => t.length > 0 && t.length <= 10;
+const teamList = (v: unknown) => (Array.isArray(v)
+  ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(teamKey).filter(validTeam))].slice(0, TEAMS_MAX)
+  : []);
 
 /** True when a note holds anything worth keeping. */
 export function hasContent(n: Pick<TeamNote, 'rating' | 'strengths' | 'weaknesses' | 'note'>): boolean {
@@ -89,10 +98,18 @@ function cleanEvent(id: string, v: unknown): EventScouting | null {
   const matchType: ScoutProgram = v.matchType === 'VEXIQ' ? 'VEXIQ' : 'VRC';
   const teams: Record<string, TeamNote> = {};
   if (isObj(v.teams)) {
-    for (const [k, n] of Object.entries(v.teams)) {
+    for (const [k, n] of Object.entries(v.teams).slice(0, TEAMS_MAX)) {
       const t = teamKey(k);
       const note = cleanNote(n);
-      if (t && t.length <= 10 && note) teams[t] = note;
+      if (validTeam(t) && note) teams[t] = note;
+    }
+  }
+  const deleted: Record<string, string> = {};
+  if (isObj(v.deleted)) {
+    for (const [k, at] of Object.entries(v.deleted).slice(0, TEAMS_MAX)) {
+      const t = teamKey(k);
+      const when = iso(at);
+      if (validTeam(t) && when && !teams[t]) deleted[t] = when;
     }
   }
   return {
@@ -102,6 +119,7 @@ function cleanEvent(id: string, v: unknown): EventScouting | null {
     season: str(v.season, 10) || null,
     start: iso(v.start),
     teams,
+    deleted,
     pickList: matchType === 'VRC' ? teamList(v.pickList) : [],
     unavailable: matchType === 'VRC' ? teamList(v.unavailable) : [],
     pickUpdatedAt: iso(v.pickUpdatedAt),
@@ -112,7 +130,7 @@ function cleanEvent(id: string, v: unknown): EventScouting | null {
 function cleanEvents(events: unknown): ScoutingStore {
   const out = emptyStore();
   if (!isObj(events)) return out;
-  for (const [id, ev] of Object.entries(events)) {
+  for (const [id, ev] of Object.entries(events).slice(0, EVENTS_MAX)) {
     const e = cleanEvent(id, ev);
     if (e) out.events[e.eventId] = e;
   }
@@ -135,17 +153,19 @@ export interface EventMeta {
   start?: string | null;
 }
 
-/** The event, created if new; known details updated, notes kept. */
+/** The event, created if new; known details updated, notes kept. The program comes from the event itself. */
 export function upsertEvent(store: ScoutingStore, meta: EventMeta, now: string): ScoutingStore {
   const old = store.events[meta.eventId];
   if (old) {
     const ev = {
       ...old,
       eventName: meta.eventName || old.eventName,
+      matchType: meta.matchType,
       season: meta.season ?? old.season,
       start: meta.start ?? old.start,
+      ...(meta.matchType === 'VEXIQ' ? { pickList: [], unavailable: [] } : {}),
     };
-    if (ev.eventName === old.eventName && ev.season === old.season && ev.start === old.start) return store;
+    if (ev.eventName === old.eventName && ev.matchType === old.matchType && ev.season === old.season && ev.start === old.start) return store;
     return { ...store, events: { ...store.events, [meta.eventId]: ev } };
   }
   const ev: EventScouting = {
@@ -155,6 +175,7 @@ export function upsertEvent(store: ScoutingStore, meta: EventMeta, now: string):
     season: meta.season ?? null,
     start: meta.start ?? null,
     teams: {},
+    deleted: {},
     pickList: [],
     unavailable: [],
     pickUpdatedAt: null,
@@ -170,15 +191,19 @@ const withEvent = (store: ScoutingStore, eventId: string, fn: (e: EventScouting)
 
 export type NotePatch = Partial<Pick<TeamNote, 'rating' | 'strengths' | 'weaknesses' | 'note'>>;
 
-/** Sets a team's note; a note left empty is removed. */
+/** Sets a team's note; a note left empty is removed (and the deletion remembered). */
 export function setTeamNote(store: ScoutingStore, eventId: string, team: string, patch: NotePatch, now: string): ScoutingStore {
   const t = teamKey(team);
+  const e0 = store.events[eventId];
+  if (!e0 || !validTeam(t)) return store;
+  const old = e0.teams[t];
+  const next = cleanNote({ ...(old ?? { rating: null, strengths: [], weaknesses: [], note: '' }), ...patch, updatedAt: now });
+  if (!next && !old) return store;   // nothing there, nothing to save
   return withEvent(store, eventId, e => {
-    const old = e.teams[t] ?? { rating: null, strengths: [], weaknesses: [], note: '', updatedAt: now };
-    const next = cleanNote({ ...old, ...patch, updatedAt: now });
     const teams = { ...e.teams };
-    if (next) teams[t] = next; else delete teams[t];
-    return { ...e, teams, updatedAt: now };
+    const deleted = { ...e.deleted };
+    if (next) { teams[t] = next; delete deleted[t]; } else { delete teams[t]; deleted[t] = now; }
+    return { ...e, teams, deleted, updatedAt: now };
   });
 }
 
@@ -268,36 +293,62 @@ export interface ImportSummary {
   newEvents: number;
   added: number;         // team notes that were not here
   updated: number;       // newer than the note here
+  removed: number;       // deleted in the file after the note here was written
   kept: number;          // the note here is newer or the same
+  skipped: number;       // notes for an event that is a different program here (VRC / VEX IQ)
 }
 
 export class ImportError extends Error {}
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** The result of an import, in words. */
+export function describeImport(s: ImportSummary): string {
+  const parts = [`${plural(s.added, 'new note')}`, `${plural(s.updated, 'newer note')}`];
+  if (s.removed) parts.push(`${plural(s.removed, 'note')} deleted by your teammate`);
+  let text = `Imported ${s.events === 1 ? '1 event' : `${s.events} events`}${s.newEvents ? ` (${s.newEvents} new)` : ''}: ${parts.join(', ')}.`;
+  if (s.kept) text += ` Kept ${plural(s.kept, 'note')} of yours that ${s.kept === 1 ? 'was' : 'were'} newer or the same.`;
+  if (s.skipped) text += ` Skipped ${plural(s.skipped, 'note')} for an event that is a different program here.`;
+  return text;
+}
+
 const later = (a: string | null, b: string | null) => (Date.parse(a ?? '') || 0) > (Date.parse(b ?? '') || 0);
 
-/** Merges an exported file into the store: per team, the newer note wins. */
+/**
+ * Merges an exported file into the store. Per team the latest change wins: a
+ * note, or its deletion. The pick list comes from whichever side changed it last.
+ */
 export function importInto(store: ScoutingStore, raw: string): { store: ScoutingStore; summary: ImportSummary } {
+  if (raw.length > IMPORT_MAX_BYTES) throw new ImportError('This file is too large to be a scouting notes export.');
   let data: unknown;
   try { data = JSON.parse(raw); } catch { throw new ImportError('This file is not a scouting notes export (not JSON).'); }
   if (!isObj(data) || data.kind !== EXPORT_KIND) throw new ImportError('This file is not a VEX Scouting notes export.');
   const incoming = cleanEvents(data.events);
-  const summary: ImportSummary = { events: Object.keys(incoming.events).length, newEvents: 0, added: 0, updated: 0, kept: 0 };
+  const summary: ImportSummary = { events: Object.keys(incoming.events).length, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 0, skipped: 0 };
   const events = { ...store.events };
   for (const inc of Object.values(incoming.events)) {
     const cur = events[inc.eventId];
     if (!cur) {
+      if (Object.keys(events).length >= EVENTS_MAX) continue;
       events[inc.eventId] = inc;
       summary.newEvents++;
       summary.added += Object.keys(inc.teams).length;
       continue;
     }
-    if (cur.matchType !== inc.matchType) { summary.kept += Object.keys(inc.teams).length; continue; }
+    if (cur.matchType !== inc.matchType) { summary.skipped += Object.keys(inc.teams).length; continue; }
     const teams = { ...cur.teams };
+    const deleted = { ...cur.deleted };
     for (const [t, n] of Object.entries(inc.teams)) {
       const mine = teams[t];
-      if (!mine) { teams[t] = n; summary.added++; }
-      else if (later(n.updatedAt, mine.updatedAt)) { teams[t] = n; summary.updated++; }
+      const myTime = mine?.updatedAt ?? deleted[t] ?? null;
+      if (!myTime) { teams[t] = n; summary.added++; }
+      else if (later(n.updatedAt, myTime)) { teams[t] = n; delete deleted[t]; if (mine) summary.updated++; else summary.added++; }
       else summary.kept++;
+    }
+    for (const [t, at] of Object.entries(inc.deleted)) {
+      const mine = teams[t];
+      if (mine && later(at, mine.updatedAt)) { delete teams[t]; deleted[t] = at; summary.removed++; }
+      else if (!mine && later(at, deleted[t] ?? null)) deleted[t] = at;
     }
     const theirPicks = later(inc.pickUpdatedAt, cur.pickUpdatedAt);
     events[inc.eventId] = {
@@ -306,6 +357,7 @@ export function importInto(store: ScoutingStore, raw: string): { store: Scouting
       start: cur.start ?? inc.start,
       season: cur.season ?? inc.season,
       teams,
+      deleted,
       ...(theirPicks ? { pickList: inc.pickList, unavailable: inc.unavailable, pickUpdatedAt: inc.pickUpdatedAt } : {}),
       updatedAt: later(inc.updatedAt, cur.updatedAt) ? inc.updatedAt : cur.updatedAt,
     };
@@ -315,16 +367,21 @@ export function importInto(store: ScoutingStore, raw: string): { store: Scouting
 
 const csvCell = (v: unknown) => {
   const s = v == null ? '' : String(v);
-  // Quote everything; a leading = + - @ would run as a formula in a spreadsheet
-  return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+  // Quote everything; a leading = + - @ tab or CR would run as a formula in a spreadsheet
+  return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
 };
 
-/** One event's notes as CSV, in the given team order (teams without a note included). */
+/**
+ * One event's notes as CSV: the given teams in order (with or without a note),
+ * then any noted team not in that list (e.g. no longer registered).
+ */
 export function eventCsv(e: EventScouting, teams: { teamNumber: string; teamName?: string | null }[]): string {
   const pick = (t: string) => { const i = e.pickList.indexOf(t); return i < 0 ? '' : i + 1; };
   const vrc = e.matchType === 'VRC';
   const header = ['Team', 'Name', 'My rating', 'Strengths', 'Weaknesses', 'Notes', ...(vrc ? ['Pick #', 'Taken'] : []), 'Updated'];
-  const rows = teams.map(({ teamNumber, teamName }) => {
+  const listed = new Set(teams.map(t => teamKey(t.teamNumber)));
+  const others = Object.keys(e.teams).filter(t => !listed.has(t)).map(t => ({ teamNumber: t, teamName: '' }));
+  const rows = [...teams, ...others].map(({ teamNumber, teamName }) => {
     const t = teamKey(teamNumber);
     const n = e.teams[t];
     return [t, teamName ?? '', n?.rating ?? '', n?.strengths.join('; ') ?? '', n?.weaknesses.join('; ') ?? '', n?.note ?? '',

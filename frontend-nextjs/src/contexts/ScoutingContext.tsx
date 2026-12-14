@@ -7,7 +7,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   STORAGE_KEY, emptyStore, parseStore, upsertEvent, setTeamNote, togglePick, movePick, setUnavailable,
-  resetUnavailable, removeEvent, importInto, exportStore,
+  resetUnavailable, removeEvent, importInto, exportStore, ImportError,
   type ScoutingStore, type EventMeta, type NotePatch, type ImportSummary, type ScoutingExport,
 } from '@/lib/scouting';
 
@@ -30,6 +30,7 @@ interface ScoutingContextType {
 const ScoutingContext = createContext<ScoutingContextType | undefined>(undefined);
 
 const now = () => new Date().toISOString();
+const SAVE_FAILED = 'Your browser could not save the scouting notes (storage is full or blocked). Export them to keep a copy.';
 
 export function ScoutingProvider({ children }: { children: ReactNode }) {
   const [store, setStore] = useState<ScoutingStore>(emptyStore);
@@ -41,7 +42,13 @@ export function ScoutingProvider({ children }: { children: ReactNode }) {
   const lastRaw = useRef<string | null>(null);
 
   useEffect(() => {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      // Storage blocked (e.g. some privacy settings): notes work until the page closes
+      setSaveError(SAVE_FAILED);
+    }
     lastRaw.current = raw;
     const s = parseStore(raw);
     storeRef.current = s;
@@ -70,7 +77,7 @@ export function ScoutingProvider({ children }: { children: ReactNode }) {
       lastRaw.current = raw;
       setSaveError(null);
     } catch {
-      setSaveError('Your browser could not save the scouting notes (storage is full or blocked). Export them to keep a copy.');
+      setSaveError(SAVE_FAILED);
     }
   }, []);
 
@@ -86,9 +93,19 @@ export function ScoutingProvider({ children }: { children: ReactNode }) {
     resetTaken: (eventId) => update(s => resetUnavailable(s, eventId, now())),
     deleteEvent: (eventId) => update(s => removeEvent(s, eventId)),
     importFile: (text) => {
-      // Throws ImportError for a file that isn't an export; nothing changes then
+      // Throws ImportError for a file that isn't an export, or that can't be
+      // saved (storage full); nothing changes then
       const r = importInto(storeRef.current, text);
-      update(() => r.store);
+      const raw = JSON.stringify(r.store);
+      try {
+        localStorage.setItem(STORAGE_KEY, raw);
+      } catch {
+        throw new ImportError('Not enough browser storage to import this file. Nothing was changed.');
+      }
+      lastRaw.current = raw;
+      storeRef.current = r.store;
+      setStore(r.store);
+      setSaveError(null);
       return r.summary;
     },
     exportData: (eventIds) => exportStore(storeRef.current, eventIds, now()),

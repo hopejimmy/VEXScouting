@@ -60,8 +60,9 @@ export function NoteEditor({ open, onOpenChange, matchType, team, note, history,
           className="fixed inset-x-0 bottom-0 z-[71] flex max-h-[92dvh] flex-col rounded-t-xl bg-white shadow-xl
                      sm:inset-auto sm:left-1/2 sm:top-1/2 sm:w-[calc(100%-2rem)] sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-lg">
           {team && (
-            // Keyed by team: the form starts from that team's saved note each time
-            <EditorBody key={`${team.teamNumber}-${note?.updatedAt ?? ''}`} matchType={matchType} team={team} note={note}
+            // Keyed by team: the form starts from that team's saved note when opened, and a
+            // change made in another tab meanwhile doesn't wipe what is being typed
+            <EditorBody key={team.teamNumber} matchType={matchType} team={team} note={note}
               history={history} onSave={(p) => { onSave(p); onOpenChange(false); }} />
           )}
         </Dialog.Content>

@@ -10,7 +10,7 @@ import { Header } from '@/components/navigation/Header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { useScouting } from '@/contexts/ScoutingContext';
-import { eventList, ImportError, type EventScouting } from '@/lib/scouting';
+import { eventList, describeImport, ImportError, IMPORT_MAX_BYTES, type EventScouting } from '@/lib/scouting';
 import { downloadFile } from '@/lib/download';
 
 const scoutHref = (e: EventScouting) =>
@@ -30,8 +30,8 @@ export default function ScoutPage() {
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const s = scouting.importFile(await file.text());
-      setMessage({ kind: 'ok', text: `Imported ${s.events} event${s.events === 1 ? '' : 's'} (${s.newEvents} new): ${s.added} new and ${s.updated} newer note${s.updated === 1 ? '' : 's'}; kept ${s.kept} of yours that were newer or the same.` });
+      if (file.size > IMPORT_MAX_BYTES) throw new ImportError('This file is too large to be a scouting notes export.');
+      setMessage({ kind: 'ok', text: describeImport(scouting.importFile(await file.text())) });
     } catch (e) {
       setMessage({ kind: 'error', text: e instanceof ImportError ? e.message : 'Could not read that file.' });
     }

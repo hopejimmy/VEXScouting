@@ -17,7 +17,7 @@ import { NoteEditor, type EditorTeam } from '@/components/scouting/NoteEditor';
 import { RatingDisplay } from '@/components/scouting/RatingStars';
 import { useEventRankings } from '@/hooks/useEventRankings';
 import { useScouting } from '@/contexts/ScoutingContext';
-import { TAGS, teamHistory, teamKey, eventCsv, hasContent, ImportError, type ScoutProgram } from '@/lib/scouting';
+import { TAGS, teamHistory, teamKey, eventCsv, hasContent, describeImport, ImportError, IMPORT_MAX_BYTES, type ScoutProgram } from '@/lib/scouting';
 import { downloadFile, fileSlug } from '@/lib/download';
 import type { EventRanking } from '@/types/skills';
 
@@ -70,6 +70,14 @@ function ScoutEventPage() {
   const teamByKey = useMemo(() => new Map(teams.map(t => [teamKey(t.teamNumber), t])), [teams]);
   const notedCount = teams.filter(t => notes[teamKey(t.teamNumber)]).length;
 
+  const usedTags = useMemo(() => {
+    const all = new Set<string>();
+    Object.values(notes).forEach(n => [...n.strengths, ...n.weaknesses].forEach(t => all.add(t)));
+    return [...TAGS[matchType].strengths, ...TAGS[matchType].weaknesses, ...all].filter((t, i, a) => a.indexOf(t) === i && all.has(t));
+  }, [notes, matchType]);
+  // The chosen tag, while some team still has it (otherwise the filter would hide everything with no way back)
+  const activeTag = usedTags.includes(tag) ? tag : '';
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = teams.filter(t => {
@@ -78,7 +86,7 @@ function ScoutEventPage() {
       if (show === 'noted' && !n) return false;
       if (show === 'not-noted' && n) return false;
       if (show === 'picks' && !pickList.includes(teamKey(t.teamNumber))) return false;
-      if (tag && !(n && (n.strengths.includes(tag) || n.weaknesses.includes(tag)))) return false;
+      if (activeTag && !(n && (n.strengths.includes(activeTag) || n.weaknesses.includes(activeTag)))) return false;
       return true;
     });
     const rating = (t: EventRanking) => notes[teamKey(t.teamNumber)]?.rating ?? -1;
@@ -94,13 +102,7 @@ function ScoutEventPage() {
           : sort === 'strength' ? desc(a.strength, b.strength)
           : desc(a.combinedScore, b.combinedScore))
           || apiOrder(a, b));
-  }, [teams, notes, query, show, tag, sort, pickList]);
-
-  const usedTags = useMemo(() => {
-    const all = new Set<string>();
-    Object.values(notes).forEach(n => [...n.strengths, ...n.weaknesses].forEach(t => all.add(t)));
-    return [...TAGS[matchType].strengths, ...TAGS[matchType].weaknesses, ...all].filter((t, i, a) => a.indexOf(t) === i && all.has(t));
-  }, [notes, matchType]);
+  }, [teams, notes, query, show, activeTag, sort, pickList]);
 
   const exportJson = () => {
     const file = scouting.exportData([eventId]);
@@ -108,17 +110,27 @@ function ScoutEventPage() {
   };
   const exportCsv = () => {
     if (!ev) return;
-    downloadFile(`scouting-${eventId}-${fileSlug(ev.eventName)}.csv`, eventCsv(ev, shown), 'text/csv');
+    downloadFile(`scouting-${eventId}-${fileSlug(ev.eventName)}.csv`, '\uFEFF' + eventCsv(ev, teams), 'text/csv;charset=utf-8');
   };
   const importFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const s = scouting.importFile(await file.text());
-      setMessage({ kind: 'ok', text: `Imported ${s.added} new and ${s.updated} newer note${s.updated === 1 ? '' : 's'}; kept ${s.kept} of yours that were newer or the same${s.newEvents ? `; ${s.newEvents} other event${s.newEvents === 1 ? '' : 's'} added to Scouting` : ''}.` });
+      if (file.size > IMPORT_MAX_BYTES) throw new ImportError('This file is too large to be a scouting notes export.');
+      setMessage({ kind: 'ok', text: describeImport(scouting.importFile(await file.text())) });
     } catch (e) {
       setMessage({ kind: 'error', text: e instanceof ImportError ? e.message : 'Could not read that file.' });
     }
     if (fileInput.current) fileInput.current.value = '';
+  };
+
+  // Moving a team to the top (or bottom) disables the button just pressed: keep focus on the team's other arrow
+  const [pickNews, setPickNews] = useState('');
+  const movePick = (k: string, delta: number, toEnd: boolean) => {
+    scouting.movePick(eventId, k, delta);
+    const at = pickList.indexOf(k) + delta + 1;
+    setPickNews(`${k} is now number ${at}.`);
+    if (toEnd) requestAnimationFrame(() =>
+      document.querySelector<HTMLButtonElement>(`[data-pick="${k}"] button[aria-label="Move ${k} ${delta < 0 ? 'down' : 'up'}"]`)?.focus());
   };
 
   const rankingsHref = `/event-rankings/${eventId}?${new URLSearchParams({ matchType, ...(season ? { season } : {}), ...(data?.eventName ? { eventName: data.eventName } : {}) })}`;
@@ -203,7 +215,7 @@ function ScoutEventPage() {
                   <option value="number">Team number</option>
                 </select>
                 {usedTags.length > 0 && (
-                  <select aria-label="Tag" value={tag} onChange={(e) => setTag(e.target.value)}
+                  <select aria-label="Tag" value={activeTag} onChange={(e) => setTag(e.target.value)}
                     className="rounded-md border border-gray-300 bg-white px-2 py-2 text-sm">
                     <option value="">Any tag</option>
                     {usedTags.map(t => <option key={t} value={t}>{t}</option>)}
@@ -273,7 +285,7 @@ function ScoutEventPage() {
             </section>
 
             {vrc && (
-              <aside aria-label="Pick list" className="lg:sticky lg:top-20 lg:self-start">
+              <aside aria-label="Pick list" className="order-first min-w-0 lg:order-none lg:sticky lg:top-20 lg:self-start">
                 <Card className="p-4">
                   <div className="mb-2 flex items-center justify-between">
                     <h2 className="flex items-center gap-2 font-semibold text-gray-900"><ClipboardList className="h-4 w-4" /> Pick list</h2>
@@ -287,7 +299,9 @@ function ScoutEventPage() {
                     <p className="text-sm text-gray-500">Press <b>Pick</b> on a team to add it. During alliance selection, tick the teams others take; the first one left is your next pick.</p>
                   ) : (
                     <>
-                      {nextPick && <p className="mb-2 text-sm text-gray-700">Next pick: <b>{nextPick}</b></p>}
+                      <p className="mb-2 text-sm text-gray-700" aria-live="polite">
+                        {nextPick ? <>Next pick: <b>{nextPick}</b></> : 'Every team on your list is taken.'}
+                      </p>
                       <ol className="space-y-1">
                         {pickList.map((k, i) => {
                           const t = teamByKey.get(k);
@@ -303,9 +317,9 @@ function ScoutEventPage() {
                               </label>
                               <RatingDisplay rating={notes[k]?.rating} size="xs" />
                               <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === 0}
-                                onClick={() => scouting.movePick(eventId, k, -1)} aria-label={`Move ${k} up`}><ArrowUp className="h-4 w-4" /></button>
+                                onClick={() => movePick(k, -1, i === 1)} aria-label={`Move ${k} up`}><ArrowUp className="h-4 w-4" /></button>
                               <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === pickList.length - 1}
-                                onClick={() => scouting.movePick(eventId, k, 1)} aria-label={`Move ${k} down`}><ArrowDown className="h-4 w-4" /></button>
+                                onClick={() => movePick(k, 1, i === pickList.length - 2)} aria-label={`Move ${k} down`}><ArrowDown className="h-4 w-4" /></button>
                               <button className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600"
                                 onClick={() => scouting.togglePick(eventId, k)} aria-label={`Remove ${k} from pick list`}><Trash2 className="h-4 w-4" /></button>
                             </li>
@@ -313,6 +327,7 @@ function ScoutEventPage() {
                         })}
                       </ol>
                       <p className="mt-3 text-xs text-gray-500">Tick a team when another alliance takes it.</p>
+                      <p className="sr-only" aria-live="polite">{pickNews}</p>
                     </>
                   )}
                 </Card>

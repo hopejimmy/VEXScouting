@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   emptyStore, parseStore, upsertEvent, setTeamNote, togglePick, movePick, setUnavailable, resetUnavailable,
-  removeEvent, eventList, teamHistory, exportStore, importInto, ImportError, eventCsv, EXPORT_KIND,
+  removeEvent, eventList, teamHistory, exportStore, importInto, ImportError, eventCsv, describeImport, EXPORT_KIND, IMPORT_MAX_BYTES,
   type ScoutingStore,
 } from './scouting.ts';
 
@@ -113,10 +113,10 @@ test('export / import: newer note wins per team, picks by pick time, summary cou
   assert.equal(t['3C'].rating, 3);
   assert.deepEqual(store.events['100'].pickList, ['2B'], 'my newer pick list kept');
   assert.ok(store.events['200']);
-  assert.deepEqual(summary, { events: 2, newEvents: 1, added: 2, updated: 1, kept: 1 });
+  assert.deepEqual(summary, { events: 2, newEvents: 1, added: 2, updated: 1, removed: 0, kept: 1, skipped: 0 });
   // importing the same file again changes nothing
   const again = importInto(store, file);
-  assert.deepEqual(again.summary, { events: 2, newEvents: 0, added: 0, updated: 0, kept: 4 });
+  assert.deepEqual(again.summary, { events: 2, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 4, skipped: 0 });
   // export of one event only
   assert.deepEqual(Object.keys(exportStore(store, ['200'], T3).events), ['200']);
 });
@@ -135,7 +135,48 @@ test('import: their newer pick list replaces mine; other program for the same id
     events: { '100': { eventId: '100', matchType: 'VEXIQ', eventName: 'IQ', teams: { '7G': { rating: 1, updatedAt: T3 } } } } };
   const r2 = importInto(mine, JSON.stringify(iq));
   assert.equal(r2.store.events['100'].teams['7G'], undefined);
-  assert.equal(r2.summary.kept, 1);
+  assert.equal(r2.summary.skipped, 1, 'reported as skipped, not as kept');
+  assert.match(describeImport(r2.summary), /Skipped 1 note for an event that is a different program/);
+});
+
+test('deletions travel with the notes: an older copy does not bring a deleted note back', () => {
+  let mine = vrcEvent();
+  mine = setTeamNote(mine, '100', '1A', { rating: 3 }, T1);
+  const oldFile = JSON.stringify(exportStore(mine, null, T1));
+  mine = setTeamNote(mine, '100', '1A', { rating: null }, T2);          // I delete it
+  assert.equal(mine.events['100'].teams['1A'], undefined);
+  assert.equal(mine.events['100'].deleted['1A'], T2);
+  let r = importInto(mine, oldFile);                                     // teammate's older copy
+  assert.equal(r.store.events['100'].teams['1A'], undefined, 'stays deleted');
+  assert.equal(r.summary.kept, 1);
+  // a teammate's note written after my deletion does come in
+  let theirs = vrcEvent();
+  theirs = setTeamNote(theirs, '100', '1A', { rating: 5 }, T3);
+  r = importInto(mine, JSON.stringify(exportStore(theirs, null, T3)));
+  assert.equal(r.store.events['100'].teams['1A'].rating, 5);
+  assert.equal(r.store.events['100'].deleted['1A'], undefined);
+  // and a teammate's later deletion removes my older note
+  let a = setTeamNote(vrcEvent(), '100', '2B', { rating: 4 }, T1);
+  let b = setTeamNote(vrcEvent(), '100', '2B', { rating: 4 }, T1);
+  b = setTeamNote(b, '100', '2B', { rating: null }, T2);
+  r = importInto(a, JSON.stringify(exportStore(b, null, T3)));
+  assert.equal(r.store.events['100'].teams['2B'], undefined);
+  assert.equal(r.summary.removed, 1);
+  // saving an empty note where there was none changes nothing
+  assert.equal(setTeamNote(a, '100', '9Z', { note: ' ' }, T3), a);
+});
+
+test('upsertEvent takes the program from the event (a wrong guess is corrected)', () => {
+  let s = upsertEvent(emptyStore(), { eventId: '7', matchType: 'VRC' }, T1);
+  s = togglePick(s, '7', '1A', T1);
+  s = upsertEvent(s, { eventId: '7', matchType: 'VEXIQ' }, T2);
+  assert.equal(s.events['7'].matchType, 'VEXIQ');
+  assert.deepEqual(s.events['7'].pickList, []);
+});
+
+test('import refuses a file over the size limit', () => {
+  const big = JSON.stringify({ kind: EXPORT_KIND, events: {}, pad: 'x'.repeat(IMPORT_MAX_BYTES) });
+  assert.throws(() => importInto(emptyStore(), big), /too large/);
 });
 
 test('import rejects files that are not an export', () => {
@@ -149,10 +190,12 @@ test('eventCsv: all teams in order, quoting, no spreadsheet formulas, VRC pick c
   s = setTeamNote(s, '100', '1A', { rating: 4, strengths: ['Reliable', 'Fast'], note: 'says "hi", =SUM(A1)' }, T2);
   s = togglePick(s, '100', '1A', T2);
   s = setUnavailable(s, '100', '2B', true, T2);
+  s = setTeamNote(s, '100', '77X', { note: '\tcmd' }, T2);   // noted, no longer registered
   const csv = eventCsv(s.events['100'], [{ teamNumber: '2b', teamName: 'Two' }, { teamNumber: '1A', teamName: '=cmd' }]).split('\n');
   assert.equal(csv[0], '"Team","Name","My rating","Strengths","Weaknesses","Notes","Pick #","Taken","Updated"');
   assert.equal(csv[1], '"2B","Two","","","","","","yes",""');
   assert.equal(csv[2], `"1A","'=cmd","4","Reliable; Fast","","says ""hi"", =SUM(A1)","1","","${T2}"`);
+  assert.equal(csv[3], `"77X","","","","","'\tcmd","","","${T2}"`, 'noted team not in the list comes last; tab neutralised');
   const iq = upsertEvent(emptyStore(), { eventId: '5', matchType: 'VEXIQ' }, T1);
   assert.equal(eventCsv(iq.events['5'], []).split(',').length, 7, 'IQ: no pick columns');
 });
