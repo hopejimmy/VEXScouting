@@ -202,7 +202,7 @@ function ScoutEventPage() {
                   <div className="mb-2 flex items-center justify-between">
                     <h2 className="flex items-center gap-2 font-semibold text-gray-900"><ClipboardList className="h-4 w-4" /> Pick list</h2>
                     {taken.length > 0 && (
-                      <button className="text-xs text-gray-500 underline hover:text-gray-700" onClick={() => scouting.resetTaken(eventId)}>
+                      <button className="text-xs text-gray-500 underline hover:text-gray-700" onClick={() => { setPickNews(""); scouting.resetTaken(eventId); }}>
                         Clear taken
                       </button>
                     )}
@@ -211,7 +211,7 @@ function ScoutEventPage() {
                     <p className="text-sm text-gray-500">Press <b>Pick</b> on a team to add it. During alliance selection, tick the teams others take; the first one left is your next pick.</p>
                   ) : (
                     <>
-                      <p className="mb-2 text-sm text-gray-700">
+                      <p className="mb-2 text-sm text-gray-700" aria-hidden>
                         {nextPick ? <>Next pick: <b>{nextPick}</b></> : 'Every team on your list is taken.'}
                       </p>
                       <ol className="space-y-1">
@@ -222,7 +222,7 @@ function ScoutEventPage() {
                             <li key={k} data-pick={k} className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm ${k === nextPick ? 'bg-amber-50 ring-1 ring-amber-300' : ''}`}>
                               <span className="w-5 text-right text-gray-500">{i + 1}</span>
                               <label className="flex min-w-0 flex-1 items-center gap-2">
-                                <input type="checkbox" checked={isTaken} onChange={(e) => scouting.setTaken(eventId, k, e.target.checked)}
+                                <input type="checkbox" checked={isTaken} onChange={(e) => { setPickNews(""); scouting.setTaken(eventId, k, e.target.checked); }}
                                   aria-label={`${k} taken by another alliance`} />
                                 <span className={`shrink-0 ${isTaken ? 'text-gray-400 line-through' : 'font-medium text-gray-900'}`}>{k}</span>
                                 {t?.teamName && <span className="min-w-0 truncate text-xs text-gray-500" title={t.teamName}>{t.teamName}</span>}
@@ -233,7 +233,7 @@ function ScoutEventPage() {
                               <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === pickList.length - 1}
                                 data-move="down" onClick={() => movePick(k, 1)} aria-label={`Move ${k} down`}><ArrowDown className="h-4 w-4" /></button>
                               <button className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600"
-                                onClick={() => scouting.togglePick(eventId, k)} aria-label={`Remove ${k} from pick list`}><Trash2 className="h-4 w-4" /></button>
+                                onClick={() => { setPickNews(""); scouting.togglePick(eventId, k); }} aria-label={`Remove ${k} from pick list`}><Trash2 className="h-4 w-4" /></button>
                             </li>
                           );
                         })}
