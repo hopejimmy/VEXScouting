@@ -48,7 +48,6 @@ export function MatchAnalysisCard({ redAlliance, blueAlliance, performanceMap }:
             }
         });
 
-        const denom = teams.length || 1;
         return {
             strength: count > 0 ? Math.round(totalStrength / count) : 0,
             ccwm: count > 0 ? (totalCcwm / count).toFixed(1) : '0.0',

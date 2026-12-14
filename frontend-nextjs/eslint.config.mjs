@@ -10,8 +10,15 @@ const compat = new FlatCompat({
 });
 
 const eslintConfig = [
-  { ignores: ["**/*"] },
   ...compat.extends("next/core-web-vitals", "next/typescript"),
+  {
+    // Existing code still has these; report them as warnings so builds
+    // keep passing while they are cleaned up.
+    rules: {
+      "@typescript-eslint/no-explicit-any": "warn",
+      "@next/next/no-html-link-for-pages": "warn",
+    },
+  },
 ];
 
 export default eslintConfig;

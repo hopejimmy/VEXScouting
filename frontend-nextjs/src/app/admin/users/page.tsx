@@ -2,8 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Users, Plus, Edit, Trash2, Mail, Shield, Search, Filter } from 'lucide-react';
-import { useAuth } from '@/contexts/AuthContext';
+import { ArrowLeft, Users, Plus, Edit, Trash2, Mail, Shield, Search } from 'lucide-react';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 
 interface User {
@@ -20,7 +19,6 @@ interface User {
 
 function UserManagementContent() {
   const router = useRouter();
-  const { user } = useAuth();
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
