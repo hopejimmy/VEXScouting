@@ -328,7 +328,7 @@ function ScoutEventPage() {
                         {vrc && (
                           <Button variant="outline" size="sm" aria-pressed={pickIdx >= 0}
                             aria-label={pickIdx >= 0 ? `Remove ${t.teamNumber} from pick list` : `Add ${t.teamNumber} to pick list`}
-                            onClick={() => withEvent(() => scouting.togglePick(eventId, k))}
+                            onClick={() => { setPickNews(""); withEvent(() => scouting.togglePick(eventId, k)); }}
                             className={pickIdx >= 0 ? 'border-amber-300 bg-amber-50 text-amber-800' : ''}>
                             {pickIdx >= 0 ? <><Check className="h-4 w-4" /> Pick #{pickIdx + 1}</> : <><ListOrdered className="h-4 w-4" /> Pick</>}
                           </Button>
