@@ -2,7 +2,9 @@
 
 import { useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ArrowLeft, Trophy, TrendingUp, Users, Download, Tag } from 'lucide-react';
+import { ArrowLeft, Trophy, TrendingUp, Users, Download, Tag, ClipboardList } from 'lucide-react';
+import Link from 'next/link';
+import { useScouting } from '@/contexts/ScoutingContext';
 import { motion } from 'framer-motion';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -35,6 +37,9 @@ export default function EventRankingsPage() {
   const [rankByChoice, setRankByChoice] = useState<RankBy | null>(null);
 
   const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, selectedGrade, divisionId, season);
+  // My scouting notes for this event (ratings show next to the team)
+  const scoutNotes = useScouting().store.events[eventId]?.teams;
+  const scoutedTeams = scoutNotes ? Object.keys(scoutNotes).length : 0;
   // The API answers in the event's own program, whatever the link said
   const matchType = data?.matchType || urlMatchType;
   const { data: skillsSeasons } = useSkillsSeasons(matchType);
@@ -283,7 +288,13 @@ export default function EventRankingsPage() {
                     Actions
                   </CardTitle>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-2">
+                  <Button asChild size="sm" className="w-full">
+                    <Link href={`/scout/${eventId}?${new URLSearchParams({ matchType: data.matchType || urlMatchType, ...(season ? { season } : {}), eventName: data.eventName })}`}>
+                      <ClipboardList className="w-4 h-4 mr-2" />
+                      {scoutedTeams > 0 ? `Scouting (${scoutedTeams} noted)` : 'Scout this event'}
+                    </Link>
+                  </Button>
                   <Button 
                     variant="outline" 
                     size="sm"
@@ -349,6 +360,7 @@ export default function EventRankingsPage() {
                 highlightTeam={highlightTeam}
                 rankBy={rankBy}
                 showStrength={hasStrength}
+                notes={scoutNotes}
               />
             </div>
           </motion.div>

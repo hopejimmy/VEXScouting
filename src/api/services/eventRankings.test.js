@@ -66,3 +66,13 @@ test('team numbers sort numerically among teams with no score', () => {
   const r = buildEventRankings({ teams: [team('10A'), team('9A'), team('100B')], skillsRows: [], perfRows: [] });
   assert.deepEqual(r.map(x => x.teamNumber), ['9A', '10A', '100B']);
 });
+
+test('skills-only with allTeams: teams without skills follow, by team number', () => {
+  const teams = [{ number: '10B' }, { number: '2A' }, { number: '9C' }, { number: '1A' }];
+  const skillsRows = [{ teamnumber: '9C', score: 50 }, { teamnumber: '1A', score: 40 }];
+  const all = buildEventRankings({ teams, skillsRows, allTeams: true });
+  assert.deepEqual(all.map(r => [r.eventRank, r.teamNumber, r.skillsRank]),
+    [[1, '9C', 1], [2, '1A', 2], [3, '2A', null], [4, '10B', null]]);
+  // without allTeams: unchanged, skills teams only
+  assert.deepEqual(buildEventRankings({ teams, skillsRows }).map(r => r.teamNumber), ['9C', '1A']);
+});

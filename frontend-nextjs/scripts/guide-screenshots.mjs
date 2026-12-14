@@ -9,8 +9,9 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 
-const SITE = 'https://vexscouting.ca';
-const API = 'https://vexscouting-production.up.railway.app';
+// SITE / API can point at a local build to preview new features before they ship
+const SITE = process.env.SITE || 'https://www.vexscouting.ca';
+const API = process.env.API || 'https://vexscouting-production.up.railway.app';
 const outRoot = process.argv[2];
 const W = 1280;
 
@@ -19,6 +20,41 @@ const P = {
   iq: { mt: 'VEXIQ', season: 203, team: '95014X', q: '95014', pastEvent: 65966, futureEvent: 66559 },
 };
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Sample scouting notes for the upcoming event (real teams, so only positive notes).
+// `history`: a team also at the past event gets a note there, shown as "Earlier events".
+const SAMPLE = {
+  VRC: [
+    { rating: 5, strengths: ['Strong auton', 'Skilled driver'], note: 'Consistent auton from both sides; fast cycles.' },
+    { rating: 4, strengths: ['Reliable', 'Good defense'], note: 'Plays smart defense late in the match.' },
+    { rating: 4, strengths: ['High scoring'], note: '' },
+    { rating: 4, strengths: ['Good communication', 'Good endgame'], note: 'Happy to share their plan before the match.' },
+  ],
+  VEXIQ: [
+    { rating: 5, strengths: ['Good communication', 'Skilled driver'], note: 'Talks through the plan before every match.' },
+    { rating: 4, strengths: ['Consistent', 'Fast scoring'], note: '' },
+    { rating: 4, strengths: ['Adapts plan'], note: 'Switched to our route without any trouble.' },
+  ],
+};
+async function scoutingSeed(p, fut) {
+  const ranked = async (id) => (await fetch(`${API}/api/events/${id}/rankings?matchType=${p.mt}&season=${p.season}&teams=all`)).json();
+  const teams = ((await ranked(p.futureEvent)).rankings ?? []).map(r => r.teamNumber).filter(t => t !== p.team);
+  const at = new Date().toISOString();
+  const note = (n) => ({ rating: n.rating, strengths: n.strengths, weaknesses: [], note: n.note, updatedAt: at });
+  const ev = (id, name, start, notes, picks = []) => ({ eventId: String(id), eventName: name, matchType: p.mt, season: String(p.season),
+    start, teams: notes, pickList: picks, unavailable: [], pickUpdatedAt: picks.length ? at : null, updatedAt: at });
+  const notes = Object.fromEntries(SAMPLE[p.mt].map((n, i) => [teams[i], note(n)]).filter(([t]) => t));
+  const vrc = p.mt === 'VRC';
+  const events = { [p.futureEvent]: ev(p.futureEvent, fut.name, fut.start, notes, vrc ? [teams[1], teams[0], teams[3]].filter(Boolean) : []) };
+  const past = await ranked(p.pastEvent);
+  const pastTeams = new Set((past.rankings ?? []).map(r => r.teamNumber));
+  const both = teams.slice(0, 4).find(t => pastTeams.has(t)) ?? null;
+  if (both) {
+    events[p.pastEvent] = ev(p.pastEvent, past.eventName ?? `Event ${p.pastEvent}`, past.eventStart ?? null,
+      { [both]: note({ rating: 4, strengths: vrc ? ['Skilled driver'] : ['Good communication'], note: 'Strong driver; finished high in skills.' }) });
+  }
+  return { store: { version: 1, events }, editTeam: both ?? teams[0] };
+}
 const browser = await chromium.launch({ channel: 'chrome' });
 
 for (const [key, p] of Object.entries(P)) {
@@ -34,11 +70,13 @@ for (const [key, p] of Object.entries(P)) {
   const rankUrl = `/event-rankings/${p.futureEvent}?` + new URLSearchParams({ matchType: p.mt, eventName: fut.name, highlightTeam: p.team,
     season: String(p.season), divisionId: String(fut.divisions[0].id), divisionName: fut.divisions[0].name });
 
+  const scouting = await scoutingSeed(p, fut);
   const ctx = await browser.newContext({ viewport: { width: W, height: 900 }, deviceScaleFactor: 1.5 });
-  await ctx.addInitScript(([c]) => {
+  await ctx.addInitScript(([c, notes]) => {
     localStorage.setItem('vex-scouting-compare', JSON.stringify(c));
     localStorage.setItem('vex-scouting-favorites', JSON.stringify(c));
-  }, [compare]);
+    localStorage.setItem('vex-scouting-notes', JSON.stringify(notes));
+  }, [compare, scouting.store]);
   const page = await ctx.newPage();
   const go = async (path, waitText) => {
     await page.goto(SITE + path, { waitUntil: 'networkidle', timeout: 60000 });
@@ -93,6 +131,18 @@ for (const [key, p] of Object.entries(P)) {
   await sleep(2000);
   // VRC ranks by strength; a new file name so cached optimized copies of the old shot aren't served
   await shot(p.mt === 'VRC' ? 'event-rankings-strength' : 'event-rankings', { y: 110, height: 1050 });
+
+  // Scouting notes for the upcoming event (seeded above)
+  await go(`/scout/${p.futureEvent}?` + new URLSearchParams({ matchType: p.mt, season: String(p.season) }), 'teams noted');
+  await shot('scouting', { y: 70, height: 900 });
+  if (p.mt === 'VRC') {
+    await page.getByRole('button', { name: `Edit notes for ${scouting.editTeam}` }).click();
+    await page.getByRole('dialog').waitFor();
+    await sleep(800);
+    await page.screenshot({ path: `${out}/scouting-editor.png` });
+    console.log('saved', `${key}/scouting-editor.png`);
+    await page.keyboard.press('Escape');
+  }
 
   await go('/compare', 'Performance Comparison');
   await shot('compare', { height: 880 });

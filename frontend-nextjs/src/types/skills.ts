@@ -96,6 +96,7 @@ export interface EventRanking {
 export interface EventRankingsResponse {
   eventId: number;
   eventName: string;
+  eventStart?: string | null;
   matchType: string;
   // Season the world skills rankings are from (the event's season)
   seasonId?: number | null;

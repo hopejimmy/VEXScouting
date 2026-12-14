@@ -3,7 +3,7 @@ import { GuideArticle, type Guide } from '@/components/guide/GuideArticle';
 
 export const metadata: Metadata = {
   title: 'VRC User Guide · VEX Scouting',
-  description: 'A five-minute tour of VEX Scouting for V5 Robotics Competition teams: match predictions, strength scores, event scouting and team comparison.',
+  description: 'A five-minute tour of VEX Scouting for V5 Robotics Competition teams: match predictions, strength scores, event scouting, scouting notes with an alliance pick list, and team comparison.',
 };
 
 const img = (name: string, width: number, height: number, alt: string, extra: Partial<{ caption: string; maxWidth: number }> = {}) =>
@@ -23,7 +23,7 @@ const guide: Guide = {
     { title: 'Match predictions', text: 'See which alliance is favoured in every match, before it is played.', stepId: 'predict' },
     { title: 'Strength score & tiers', text: 'One 0–100 number per team, built from CCWM, skills and win rate.', stepId: 'strength' },
     { title: 'Scout an upcoming event', text: 'Every registered team, ranked by strength score, the moment registration opens.', stepId: 'scout' },
-    { title: 'Side-by-side comparison', text: 'Put up to four teams next to each other to pick alliance partners.', stepId: 'compare' },
+    { title: 'Scouting notes & pick list', text: 'Rate and tag teams as you watch them, then pick your alliance from a ranked list.', stepId: 'notes' },
   ],
   steps: [
     {
@@ -140,6 +140,7 @@ const guide: Guide = {
             <li><b>Filter by grade</b> for mixed High School / Middle School events.</li>
             <li><b>Export CSV</b> to share the list with your team or build a pick list.</li>
             <li>Sort by strength, skills score, autonomous, driver or world rank.</li>
+            <li><b>Scout this event</b> opens your scouting notes for it (next step).</li>
           </ul>
         </>
       ),
@@ -147,6 +148,38 @@ const guide: Guide = {
         img('event-rankings-strength', 1920, 1575, 'Event rankings for Rumble in the Rockies ranked by strength: 112 teams, 99 with a strength score, 1744X ranked first',
           { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
       ],
+    },
+    {
+      id: 'notes',
+      title: 'Scouting notes and your pick list',
+      unique: true,
+      body: (
+        <>
+          <p>
+            Numbers only tell part of the story. Press <b>Scout this event</b> on the event rankings page (or open <b>My Teams → Scouting</b>) to
+            keep your own notes on every team at the event while you watch their matches:
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>My rating</b> from 1 to 5 stars, <b>strength</b> and <b>weakness</b> tags such as <i>Strong auton</i> or <i>Breaks down</i>, and free notes.</li>
+            <li>Notes you wrote about the same team at <b>earlier events</b> show while you edit, so you can see how they have improved.</li>
+            <li>Sort by your rating, strength or skills, and filter by tag, to find the partner that fits your robot.</li>
+          </ul>
+          <p>
+            For <b>alliance selection</b>, press <b>Pick</b> on the teams you want and put them in order with the arrows. When another alliance takes a team,
+            tick it: the pick list always shows your <b>next pick</b>, the first team still available.
+          </p>
+          <p>
+            Notes are saved in your browser. To work as a team, press <b>Share notes</b> and send the file to a teammate, who presses <b>Import</b>;
+            when you both noted the same team, the newer note is kept. <b>CSV</b> opens the notes in a spreadsheet.
+          </p>
+        </>
+      ),
+      images: [
+        img('scouting', 1920, 1350, 'Scouting notes for an event: teams with star ratings and strength tags, and a pick list with the next pick highlighted'),
+        img('scouting-editor', 1920, 1350, 'Editing a team note: star rating, strength and weakness tags, notes, and a note from an earlier event',
+          { caption: 'The editor shows your notes on this team from earlier events.' }),
+      ],
+      tip: <>Split the scouting between teammates (one watches each field), then import each other&apos;s files before alliance selection.</>,
     },
     {
       id: 'compare',
@@ -174,7 +207,8 @@ const guide: Guide = {
   ],
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
-    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites and your compare list are saved in your browser on this device.</> },
+    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, your compare list and your scouting notes are saved in your browser on this device.</> },
+    { q: 'Who can see my scouting notes?', a: <>Only you: they stay in your browser and are never sent to the site. Clearing your browser data removes them, so use <b>Share all notes</b> on the Scouting page now and then to keep a copy.</> },
     { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have. In event rankings they are listed after the teams that have one, by world skills; the notice above the table tells you how many there are.</> },
   ],
   other: { label: 'VEX IQ guide', href: '/guide/iq' },

@@ -8,7 +8,8 @@
 // skills, then by team number. Each team also gets its rank by skills alone,
 // so the page can switch order without asking again.
 // Other programs (VEX IQ is cooperative, no match ratings): teams with world
-// skills scores, by skills, as before.
+// skills scores, by skills, as before; with allTeams (the scouting page needs
+// every team) the teams without skills follow, by team number.
 
 /** World skills order (rows come sorted from skillsQueries.getEventSkills). */
 const key = (n) => String(n || '').toUpperCase();
@@ -17,9 +18,10 @@ const key = (n) => String(n || '').toUpperCase();
  * @param teams       event teams (slim: number, team_name, organization, grade)
  * @param skillsRows  skills_standings rows of these teams, in skills order
  * @param perfRows    getTeamPerformanceV2 rows (VRC), or null for skills-only
+ * @param allTeams    skills-only: also list the teams without skills, after the others
  * @returns rankings, in rank order
  */
-export function buildEventRankings({ teams, skillsRows, perfRows = null }) {
+export function buildEventRankings({ teams, skillsRows, perfRows = null, allTeams = false }) {
   const skillsByTeam = new Map(skillsRows.map((r, i) => [key(r.teamnumber), { row: r, skillsRank: i + 1 }]));
   const teamByNumber = new Map(teams.map(t => [key(t.number), t]));
 
@@ -46,7 +48,14 @@ export function buildEventRankings({ teams, skillsRows, perfRows = null }) {
   };
 
   if (!perfRows) {
-    return skillsRows.map((r, i) => ({ eventRank: i + 1, ...entry(r.teamnumber) }));
+    const ranked = skillsRows.map(r => entry(r.teamnumber));
+    if (allTeams) {
+      const rest = teams.filter(t => !skillsByTeam.has(key(t.number)))
+        .map(t => entry(t.number))
+        .sort((a, b) => a.teamNumber.localeCompare(b.teamNumber, undefined, { numeric: true }));
+      ranked.push(...rest);
+    }
+    return ranked.map((r, i) => ({ eventRank: i + 1, ...r }));
   }
 
   const perfByTeam = new Map(perfRows.map(p => [key(p.teamNumber), p]));
