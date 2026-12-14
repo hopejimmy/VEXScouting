@@ -100,7 +100,7 @@ export function ScoutingProvider({ children }: { children: ReactNode }) {
       try {
         localStorage.setItem(STORAGE_KEY, raw);
       } catch {
-        throw new ImportError('Not enough browser storage to import this file. Nothing was changed.');
+        throw new ImportError('Your browser could not save the imported notes (storage is full or blocked). Nothing was changed.');
       }
       lastRaw.current = raw;
       storeRef.current = r.store;

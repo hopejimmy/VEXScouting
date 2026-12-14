@@ -123,14 +123,18 @@ function ScoutEventPage() {
     if (fileInput.current) fileInput.current.value = '';
   };
 
-  // Moving a team to the top (or bottom) disables the button just pressed: keep focus on the team's other arrow
+  // Moving a row re-orders the DOM, which drops keyboard focus: put it back on the same
+  // arrow, or on the other one when the team reached the end and that arrow is disabled
   const [pickNews, setPickNews] = useState('');
-  const movePick = (k: string, delta: number, toEnd: boolean) => {
+  const movePick = (k: string, delta: number) => {
     scouting.movePick(eventId, k, delta);
-    const at = pickList.indexOf(k) + delta + 1;
-    setPickNews(`${k} is now number ${at}.`);
-    if (toEnd) requestAnimationFrame(() =>
-      document.querySelector<HTMLButtonElement>(`[data-pick="${k}"] button[aria-label="Move ${k} ${delta < 0 ? 'down' : 'up'}"]`)?.focus());
+    setPickNews(`${k} is now number ${pickList.indexOf(k) + delta + 1}.`);
+    requestAnimationFrame(() => {
+      const row = document.querySelector(`[data-pick="${CSS.escape(k)}"]`);
+      const [same, other] = delta < 0 ? ['up', 'down'] : ['down', 'up'];
+      const btn = row?.querySelector<HTMLButtonElement>(`button[data-move="${same}"]`);
+      (btn && !btn.disabled ? btn : row?.querySelector<HTMLButtonElement>(`button[data-move="${other}"]`))?.focus();
+    });
   };
 
   const rankingsHref = `/event-rankings/${eventId}?${new URLSearchParams({ matchType, ...(season ? { season } : {}), ...(data?.eventName ? { eventName: data.eventName } : {}) })}`;
@@ -192,7 +196,59 @@ function ScoutEventPage() {
 
         {data && (
           <div className={`grid gap-6 ${vrc ? 'lg:grid-cols-[1fr_20rem]' : ''}`}>
-            <section aria-label="Teams" className="min-w-0">
+            {vrc && (
+              <aside aria-label="Pick list" className="min-w-0 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-20 lg:self-start">
+                <Card className="p-4">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h2 className="flex items-center gap-2 font-semibold text-gray-900"><ClipboardList className="h-4 w-4" /> Pick list</h2>
+                    {taken.length > 0 && (
+                      <button className="text-xs text-gray-500 underline hover:text-gray-700" onClick={() => scouting.resetTaken(eventId)}>
+                        Clear taken
+                      </button>
+                    )}
+                  </div>
+                  {pickList.length === 0 ? (
+                    <p className="text-sm text-gray-500">Press <b>Pick</b> on a team to add it. During alliance selection, tick the teams others take; the first one left is your next pick.</p>
+                  ) : (
+                    <>
+                      <p className="mb-2 text-sm text-gray-700">
+                        {nextPick ? <>Next pick: <b>{nextPick}</b></> : 'Every team on your list is taken.'}
+                      </p>
+                      <ol className="space-y-1">
+                        {pickList.map((k, i) => {
+                          const t = teamByKey.get(k);
+                          const isTaken = taken.includes(k);
+                          return (
+                            <li key={k} data-pick={k} className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm ${k === nextPick ? 'bg-amber-50 ring-1 ring-amber-300' : ''}`}>
+                              <span className="w-5 text-right text-gray-500">{i + 1}</span>
+                              <label className="flex min-w-0 flex-1 items-center gap-2">
+                                <input type="checkbox" checked={isTaken} onChange={(e) => scouting.setTaken(eventId, k, e.target.checked)}
+                                  aria-label={`${k} taken by another alliance`} />
+                                <span className={`shrink-0 ${isTaken ? 'text-gray-400 line-through' : 'font-medium text-gray-900'}`}>{k}</span>
+                                {t?.teamName && <span className="min-w-0 truncate text-xs text-gray-500" title={t.teamName}>{t.teamName}</span>}
+                              </label>
+                              <RatingDisplay rating={notes[k]?.rating} size="xs" />
+                              <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === 0}
+                                data-move="up" onClick={() => movePick(k, -1)} aria-label={`Move ${k} up`}><ArrowUp className="h-4 w-4" /></button>
+                              <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === pickList.length - 1}
+                                data-move="down" onClick={() => movePick(k, 1)} aria-label={`Move ${k} down`}><ArrowDown className="h-4 w-4" /></button>
+                              <button className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600"
+                                onClick={() => scouting.togglePick(eventId, k)} aria-label={`Remove ${k} from pick list`}><Trash2 className="h-4 w-4" /></button>
+                            </li>
+                          );
+                        })}
+                      </ol>
+                      <p className="mt-3 text-xs text-gray-500">Tick a team when another alliance takes it.</p>
+                    </>
+                  )}
+                  <p className="sr-only" aria-live="polite">
+                    {pickNews} {pickList.length > 0 && (nextPick ? `Next pick: ${nextPick}.` : 'Every team on your list is taken.')}
+                  </p>
+                </Card>
+              </aside>
+            )}
+
+            <section aria-label="Teams" className="min-w-0 lg:col-start-1 lg:row-start-1">
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <label className="relative basis-full sm:min-w-[12rem] sm:flex-1 sm:basis-auto">
                   <span className="sr-only">Search teams</span>
@@ -284,55 +340,6 @@ function ScoutEventPage() {
               </Card>
             </section>
 
-            {vrc && (
-              <aside aria-label="Pick list" className="order-first min-w-0 lg:order-none lg:sticky lg:top-20 lg:self-start">
-                <Card className="p-4">
-                  <div className="mb-2 flex items-center justify-between">
-                    <h2 className="flex items-center gap-2 font-semibold text-gray-900"><ClipboardList className="h-4 w-4" /> Pick list</h2>
-                    {taken.length > 0 && (
-                      <button className="text-xs text-gray-500 underline hover:text-gray-700" onClick={() => scouting.resetTaken(eventId)}>
-                        Clear taken
-                      </button>
-                    )}
-                  </div>
-                  {pickList.length === 0 ? (
-                    <p className="text-sm text-gray-500">Press <b>Pick</b> on a team to add it. During alliance selection, tick the teams others take; the first one left is your next pick.</p>
-                  ) : (
-                    <>
-                      <p className="mb-2 text-sm text-gray-700" aria-live="polite">
-                        {nextPick ? <>Next pick: <b>{nextPick}</b></> : 'Every team on your list is taken.'}
-                      </p>
-                      <ol className="space-y-1">
-                        {pickList.map((k, i) => {
-                          const t = teamByKey.get(k);
-                          const isTaken = taken.includes(k);
-                          return (
-                            <li key={k} data-pick={k} className={`flex items-center gap-2 rounded px-2 py-1.5 text-sm ${k === nextPick ? 'bg-amber-50 ring-1 ring-amber-300' : ''}`}>
-                              <span className="w-5 text-right text-gray-500">{i + 1}</span>
-                              <label className="flex min-w-0 flex-1 items-center gap-2">
-                                <input type="checkbox" checked={isTaken} onChange={(e) => scouting.setTaken(eventId, k, e.target.checked)}
-                                  aria-label={`${k} taken by another alliance`} />
-                                <span className={`shrink-0 ${isTaken ? 'text-gray-400 line-through' : 'font-medium text-gray-900'}`}>{k}</span>
-                                {t?.teamName && <span className="min-w-0 truncate text-xs text-gray-500" title={t.teamName}>{t.teamName}</span>}
-                              </label>
-                              <RatingDisplay rating={notes[k]?.rating} size="xs" />
-                              <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === 0}
-                                onClick={() => movePick(k, -1, i === 1)} aria-label={`Move ${k} up`}><ArrowUp className="h-4 w-4" /></button>
-                              <button className="rounded p-1 text-gray-500 hover:bg-gray-100 disabled:opacity-30" disabled={i === pickList.length - 1}
-                                onClick={() => movePick(k, 1, i === pickList.length - 2)} aria-label={`Move ${k} down`}><ArrowDown className="h-4 w-4" /></button>
-                              <button className="rounded p-1 text-gray-500 hover:bg-red-50 hover:text-red-600"
-                                onClick={() => scouting.togglePick(eventId, k)} aria-label={`Remove ${k} from pick list`}><Trash2 className="h-4 w-4" /></button>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                      <p className="mt-3 text-xs text-gray-500">Tick a team when another alliance takes it.</p>
-                      <p className="sr-only" aria-live="polite">{pickNews}</p>
-                    </>
-                  )}
-                </Card>
-              </aside>
-            )}
           </div>
         )}
         {data && teams.length > 0 && (

@@ -113,10 +113,10 @@ test('export / import: newer note wins per team, picks by pick time, summary cou
   assert.equal(t['3C'].rating, 3);
   assert.deepEqual(store.events['100'].pickList, ['2B'], 'my newer pick list kept');
   assert.ok(store.events['200']);
-  assert.deepEqual(summary, { events: 2, newEvents: 1, added: 2, updated: 1, removed: 0, kept: 1, skipped: 0 });
+  assert.deepEqual(summary, { events: 2, newEvents: 1, added: 2, updated: 1, removed: 0, kept: 1, skipped: 0, eventsSkipped: 0 });
   // importing the same file again changes nothing
   const again = importInto(store, file);
-  assert.deepEqual(again.summary, { events: 2, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 4, skipped: 0 });
+  assert.deepEqual(again.summary, { events: 2, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 4, skipped: 0, eventsSkipped: 0 });
   // export of one event only
   assert.deepEqual(Object.keys(exportStore(store, ['200'], T3).events), ['200']);
 });
@@ -164,6 +164,18 @@ test('deletions travel with the notes: an older copy does not bring a deleted no
   assert.equal(r.summary.removed, 1);
   // saving an empty note where there was none changes nothing
   assert.equal(setTeamNote(a, '100', '9Z', { note: ' ' }, T3), a);
+  // nor does saving a note unchanged: it keeps its time
+  assert.equal(setTeamNote(a, '100', '2B', { rating: 4 }, T3), a);
+});
+
+test('limits apply to imported files, not to notes already saved here', () => {
+  const many: Record<string, unknown> = {};
+  for (let i = 1; i <= 520; i++) many[String(i)] = { matchType: 'VRC', teams: { '1A': { rating: 3, updatedAt: T1 } } };
+  assert.equal(Object.keys(parseStore(JSON.stringify({ version: 1, events: many })).events).length, 520, 'own store: all kept');
+  const r = importInto(emptyStore(), JSON.stringify({ kind: EXPORT_KIND, events: many }));
+  assert.equal(Object.keys(r.store.events).length, 500);
+  assert.equal(r.summary.eventsSkipped, 20);
+  assert.match(describeImport(r.summary), /20 events left out/);
 });
 
 test('upsertEvent takes the program from the event (a wrong guess is corrected)', () => {
@@ -196,6 +208,9 @@ test('eventCsv: all teams in order, quoting, no spreadsheet formulas, VRC pick c
   assert.equal(csv[1], '"2B","Two","","","","","","yes",""');
   assert.equal(csv[2], `"1A","'=cmd","4","Reliable; Fast","","says ""hi"", =SUM(A1)","1","","${T2}"`);
   assert.equal(csv[3], `"77X","","","","","'\tcmd","","","${T2}"`, 'noted team not in the list comes last; tab neutralised');
+  // a team on the pick list that is no longer registered keeps its pick number
+  const s2 = togglePick(s, '100', '88Y', T3);
+  assert.ok(eventCsv(s2.events['100'], []).split('\n').some(l => l.startsWith('"88Y","","","","","","2"')));
   const iq = upsertEvent(emptyStore(), { eventId: '5', matchType: 'VEXIQ' }, T1);
   assert.equal(eventCsv(iq.events['5'], []).split(',').length, 7, 'IQ: no pick columns');
 });

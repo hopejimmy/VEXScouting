@@ -41,10 +41,11 @@ export interface ScoutingStore {
 export const STORAGE_KEY = 'vex-scouting-notes';
 export const NOTE_MAX = 2000;
 export const TAG_MAX = 40;
-// Limits that keep a bad or huge file from filling the browser's storage
+// Limits on an imported file, so a bad or huge one can't fill the browser's storage
+// (never applied to the notes already saved here)
 export const IMPORT_MAX_BYTES = 2_000_000;
-const EVENTS_MAX = 500;
-const TEAMS_MAX = 400;      // per event (the largest events have ~250 teams)
+const IMPORT_EVENTS_MAX = 500;
+const IMPORT_TEAMS_MAX = 400;      // per event (the largest events have ~250 teams)
 
 // Generic words that fit any season's game
 export const TAGS: Record<ScoutProgram, { strengths: string[]; weaknesses: string[] }> = {
@@ -69,8 +70,8 @@ const tags = (v: unknown) => (Array.isArray(v)
   ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(t => t.trim().slice(0, TAG_MAX)).filter(Boolean))].slice(0, 20)
   : []);
 const validTeam = (t: string) => t.length > 0 && t.length <= 10;
-const teamList = (v: unknown) => (Array.isArray(v)
-  ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(teamKey).filter(validTeam))].slice(0, TEAMS_MAX)
+const teamList = (v: unknown, max: number) => (Array.isArray(v)
+  ? [...new Set(v.filter((t): t is string => typeof t === 'string').map(teamKey).filter(validTeam))].slice(0, max)
   : []);
 
 /** True when a note holds anything worth keeping. */
@@ -91,14 +92,14 @@ function cleanNote(v: unknown): TeamNote | null {
   return hasContent(n) ? n : null;
 }
 
-function cleanEvent(id: string, v: unknown): EventScouting | null {
+function cleanEvent(id: string, v: unknown, teamsMax: number): EventScouting | null {
   if (!isObj(v)) return null;
   const eventId = str(v.eventId || id, 20);
   if (!/^\d+$/.test(eventId)) return null;
   const matchType: ScoutProgram = v.matchType === 'VEXIQ' ? 'VEXIQ' : 'VRC';
   const teams: Record<string, TeamNote> = {};
   if (isObj(v.teams)) {
-    for (const [k, n] of Object.entries(v.teams).slice(0, TEAMS_MAX)) {
+    for (const [k, n] of Object.entries(v.teams).slice(0, teamsMax)) {
       const t = teamKey(k);
       const note = cleanNote(n);
       if (validTeam(t) && note) teams[t] = note;
@@ -106,7 +107,7 @@ function cleanEvent(id: string, v: unknown): EventScouting | null {
   }
   const deleted: Record<string, string> = {};
   if (isObj(v.deleted)) {
-    for (const [k, at] of Object.entries(v.deleted).slice(0, TEAMS_MAX)) {
+    for (const [k, at] of Object.entries(v.deleted).slice(0, teamsMax)) {
       const t = teamKey(k);
       const when = iso(at);
       if (validTeam(t) && when && !teams[t]) deleted[t] = when;
@@ -120,18 +121,18 @@ function cleanEvent(id: string, v: unknown): EventScouting | null {
     start: iso(v.start),
     teams,
     deleted,
-    pickList: matchType === 'VRC' ? teamList(v.pickList) : [],
-    unavailable: matchType === 'VRC' ? teamList(v.unavailable) : [],
+    pickList: matchType === 'VRC' ? teamList(v.pickList, teamsMax) : [],
+    unavailable: matchType === 'VRC' ? teamList(v.unavailable, teamsMax) : [],
     pickUpdatedAt: iso(v.pickUpdatedAt),
     updatedAt: iso(v.updatedAt) ?? new Date(0).toISOString(),
   };
 }
 
-function cleanEvents(events: unknown): ScoutingStore {
+function cleanEvents(events: unknown, limits = { events: Infinity, teams: Infinity }): ScoutingStore {
   const out = emptyStore();
   if (!isObj(events)) return out;
-  for (const [id, ev] of Object.entries(events).slice(0, EVENTS_MAX)) {
-    const e = cleanEvent(id, ev);
+  for (const [id, ev] of Object.entries(events).slice(0, limits.events)) {
+    const e = cleanEvent(id, ev, limits.teams);
     if (e) out.events[e.eventId] = e;
   }
   return out;
@@ -191,6 +192,9 @@ const withEvent = (store: ScoutingStore, eventId: string, fn: (e: EventScouting)
 
 export type NotePatch = Partial<Pick<TeamNote, 'rating' | 'strengths' | 'weaknesses' | 'note'>>;
 
+const sameNote = (a: TeamNote, b: TeamNote) => a.rating === b.rating && a.note === b.note
+  && a.strengths.join('\n') === b.strengths.join('\n') && a.weaknesses.join('\n') === b.weaknesses.join('\n');
+
 /** Sets a team's note; a note left empty is removed (and the deletion remembered). */
 export function setTeamNote(store: ScoutingStore, eventId: string, team: string, patch: NotePatch, now: string): ScoutingStore {
   const t = teamKey(team);
@@ -199,6 +203,7 @@ export function setTeamNote(store: ScoutingStore, eventId: string, team: string,
   const old = e0.teams[t];
   const next = cleanNote({ ...(old ?? { rating: null, strengths: [], weaknesses: [], note: '' }), ...patch, updatedAt: now });
   if (!next && !old) return store;   // nothing there, nothing to save
+  if (next && old && sameNote(next, old)) return store;   // nothing changed: keep its time
   return withEvent(store, eventId, e => {
     const teams = { ...e.teams };
     const deleted = { ...e.deleted };
@@ -296,6 +301,7 @@ export interface ImportSummary {
   removed: number;       // deleted in the file after the note here was written
   kept: number;          // the note here is newer or the same
   skipped: number;       // notes for an event that is a different program here (VRC / VEX IQ)
+  eventsSkipped: number; // events left out: the file has too many
 }
 
 export class ImportError extends Error {}
@@ -309,6 +315,7 @@ export function describeImport(s: ImportSummary): string {
   let text = `Imported ${s.events === 1 ? '1 event' : `${s.events} events`}${s.newEvents ? ` (${s.newEvents} new)` : ''}: ${parts.join(', ')}.`;
   if (s.kept) text += ` Kept ${plural(s.kept, 'note')} of yours that ${s.kept === 1 ? 'was' : 'were'} newer or the same.`;
   if (s.skipped) text += ` Skipped ${plural(s.skipped, 'note')} for an event that is a different program here.`;
+  if (s.eventsSkipped) text += ` The file has too many events: ${plural(s.eventsSkipped, 'event')} left out.`;
   return text;
 }
 
@@ -323,13 +330,15 @@ export function importInto(store: ScoutingStore, raw: string): { store: Scouting
   let data: unknown;
   try { data = JSON.parse(raw); } catch { throw new ImportError('This file is not a scouting notes export (not JSON).'); }
   if (!isObj(data) || data.kind !== EXPORT_KIND) throw new ImportError('This file is not a VEX Scouting notes export.');
-  const incoming = cleanEvents(data.events);
-  const summary: ImportSummary = { events: Object.keys(incoming.events).length, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 0, skipped: 0 };
+  const inFile = isObj(data.events) ? Object.keys(data.events).length : 0;
+  const incoming = cleanEvents(data.events, { events: IMPORT_EVENTS_MAX, teams: IMPORT_TEAMS_MAX });
+  const summary: ImportSummary = { events: 0, newEvents: 0, added: 0, updated: 0, removed: 0, kept: 0, skipped: 0,
+    eventsSkipped: Math.max(0, inFile - IMPORT_EVENTS_MAX) };
   const events = { ...store.events };
   for (const inc of Object.values(incoming.events)) {
     const cur = events[inc.eventId];
+    summary.events++;
     if (!cur) {
-      if (Object.keys(events).length >= EVENTS_MAX) continue;
       events[inc.eventId] = inc;
       summary.newEvents++;
       summary.added += Object.keys(inc.teams).length;
@@ -373,14 +382,15 @@ const csvCell = (v: unknown) => {
 
 /**
  * One event's notes as CSV: the given teams in order (with or without a note),
- * then any noted team not in that list (e.g. no longer registered).
+ * then any team noted or on the pick list that isn't in it (e.g. no longer registered).
  */
 export function eventCsv(e: EventScouting, teams: { teamNumber: string; teamName?: string | null }[]): string {
   const pick = (t: string) => { const i = e.pickList.indexOf(t); return i < 0 ? '' : i + 1; };
   const vrc = e.matchType === 'VRC';
   const header = ['Team', 'Name', 'My rating', 'Strengths', 'Weaknesses', 'Notes', ...(vrc ? ['Pick #', 'Taken'] : []), 'Updated'];
   const listed = new Set(teams.map(t => teamKey(t.teamNumber)));
-  const others = Object.keys(e.teams).filter(t => !listed.has(t)).map(t => ({ teamNumber: t, teamName: '' }));
+  const others = [...new Set([...Object.keys(e.teams), ...e.pickList, ...e.unavailable])]
+    .filter(t => !listed.has(t)).map(t => ({ teamNumber: t, teamName: '' }));
   const rows = [...teams, ...others].map(({ teamNumber, teamName }) => {
     const t = teamKey(teamNumber);
     const n = e.teams[t];
