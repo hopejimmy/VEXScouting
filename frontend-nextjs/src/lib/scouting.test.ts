@@ -156,7 +156,7 @@ test('deletions travel with the notes: an older copy does not bring a deleted no
   assert.equal(r.store.events['100'].teams['1A'].rating, 5);
   assert.equal(r.store.events['100'].deleted['1A'], undefined);
   // and a teammate's later deletion removes my older note
-  let a = setTeamNote(vrcEvent(), '100', '2B', { rating: 4 }, T1);
+  const a = setTeamNote(vrcEvent(), '100', '2B', { rating: 4 }, T1);
   let b = setTeamNote(vrcEvent(), '100', '2B', { rating: 4 }, T1);
   b = setTeamNote(b, '100', '2B', { rating: null }, T2);
   r = importInto(a, JSON.stringify(exportStore(b, null, T3)));
