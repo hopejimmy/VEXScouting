@@ -26,6 +26,7 @@ import { re, ReError } from './services/reClient.js';
 import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
+import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
 
 // Background sync of current-season events (services/eventSync.js); created
 // once the database pool exists. `mirror` reads from it (services/mirror.js).
@@ -123,15 +124,16 @@ app.use('/api/admin', adminLimiter);
 // --- REQUEST LOGGER ---
 // Development logs every request. Production logs only failed (5xx) or slow
 // requests: logging every request ran into Railway's log rate limit under
-// load. Request bodies are never logged (they include login passwords).
+// load. Request bodies are never logged (they include login passwords), nor
+// the user's position in an event search (near=).
 const LOG_ALL_REQUESTS = process.env.NODE_ENV !== 'production' || process.env.LOG_REQUESTS === '1';
 app.use((req, res, next) => {
   const started = Date.now();
-  if (LOG_ALL_REQUESTS) console.log(`📥 [${req.method}] ${req.url}`);
+  if (LOG_ALL_REQUESTS) console.log(`📥 [${req.method}] ${redactUrl(req.url)}`);
   res.on('finish', () => {
     const ms = Date.now() - started;
     if (!LOG_ALL_REQUESTS && (res.statusCode >= 500 || ms > 3000)) {
-      console.log(`📥 [${req.method}] ${req.url} → ${res.statusCode} in ${ms}ms`);
+      console.log(`📥 [${req.method}] ${redactUrl(req.url)} → ${res.statusCode} in ${ms}ms`);
     }
   });
   next();
@@ -1665,6 +1667,36 @@ app.get('/api/events/:eventId/teams/:teamNumber/division', async (req, res) => {
 
   } catch (error) {
     return sendVexError(res, error, 'Failed to resolve team division');
+  }
+});
+
+// Event search for the Matches page (services/eventSearch.js): from the event
+// mirror only, always narrowed, one page of at most 50 rows. Results are kept
+// 5 minutes (the mirror's event lists change hourly); Express adds an ETag, so
+// a repeated request is answered 304.
+const eventSearchCache = createSearchCache();
+app.get('/api/events', async (req, res) => {
+  let params;
+  try {
+    params = parseSearch(req.query);
+  } catch (err) {
+    if (err instanceof SearchError) return res.status(400).json({ error: err.message });
+    console.error('[event-search] bad query:', err.message);
+    return res.status(500).json({ error: 'Error searching events' });
+  }
+  try {
+    const key = searchKey(params);
+    let result = eventSearchCache.get(key);
+    if (!result) {
+      result = await searchEvents(pool, params);
+      eventSearchCache.set(key, result);
+    }
+    // With the user's position only the browser may keep it
+    res.set('Cache-Control', `${params.near ? 'private' : 'public'}, max-age=300`);
+    res.json(result);
+  } catch (error) {
+    console.error('[event-search] failed:', error.message);
+    res.status(500).json({ error: 'Error searching events' });
   }
 });
 
