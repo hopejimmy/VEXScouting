@@ -125,7 +125,8 @@ test('when the API is over quota, the last known answer is served', async () => 
   const api = fakeApi({
     '/events/9': () => (limited ? { status: 429, body: { message: 'Too Many Attempts.' }, headers: { 'retry-after': '0' } } : { id: 9, name: 'Old name' }),
   });
-  const re = client(api.fetchImpl, { now: () => t, userWaitMs: 200 });
+  // minPauseMs 0: the retry itself gets the second 429 (not the busy timeout)
+  const re = client(api.fetchImpl, { now: () => t, userWaitMs: 200, minPauseMs: 0 });
   await re.get('/events/9', { ttl: MINUTE });
   t += 2 * MINUTE;
   limited = true;
@@ -137,8 +138,9 @@ test('when the API is over quota, the last known answer is served', async () => 
 
 test('a 429 with nothing cached becomes a 503 error', async () => {
   const api = fakeApi({ '/x': { status: 429, body: {}, headers: { 'retry-after': '0' } } });
-  const re = client(api.fetchImpl, { userWaitMs: 200 });
+  const re = client(api.fetchImpl, { userWaitMs: 200, minPauseMs: 0 });
   await assert.rejects(re.get('/x', { ttl: MINUTE }), (err) => err.status === 503);
+  assert.equal(api.calls.length, 2, 'tried, paused, retried once');
 });
 
 test('Retry-After: 0 still pauses (minPauseMs) and each pause is logged once', async () => {

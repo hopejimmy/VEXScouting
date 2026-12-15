@@ -391,7 +391,8 @@ test('teamsMaxAgeMs: about twice the sync interval for the event phase', () => {
   const t = Date.UTC(2026, 11, 15);
   const at = (days) => new Date(t + days * DAY);
   const e = (startDays, endDays) => ({ start_at: at(startDays), end_at: at(endDays) });
-  assert.equal(teamsMaxAgeMs(e(-10, -9), t), Infinity, 'finished');
+  assert.equal(teamsMaxAgeMs(e(-10, -9), t), 0, 'finished: only a settled copy is used (eventTeams)');
+  assert.equal(teamsMaxAgeMs({ start_at: null, end_at: null }, t), 14 * DAY, 'no dates: weekly, like the sync');
   assert.equal(teamsMaxAgeMs(e(0, 1), t), 2 * HOUR, 'live weekend event');
   assert.equal(teamsMaxAgeMs(e(-1, -1), t), 2 * HOUR, 'ended yesterday: still live for 3 days');
   assert.equal(teamsMaxAgeMs(e(-40, 60), t), 2 * DAY, 'league (synced daily)');
@@ -431,6 +432,20 @@ test('mirror: event teams come from the DB when the synced copy is recent, else 
   assert.equal(fresh.teams.length, 2);
   assert.ok(Date.now() - Date.parse(fresh.updatedAt) < 60_000, 'the API copy\'s own time');
 
+  // Finished but its final sync never happened, copy from before the event:
+  // not settled, so the API is asked
+  await pool.query(`UPDATE re_events SET final_at = NULL, teams_synced_at = start_at - interval '20 days' WHERE id = 1001`);
+  assert.equal(await mirror.eventTeams(1001), null);
+  // ...but a copy synced after the event's last day is settled even without the final sync
+  await pool.query(`UPDATE re_events SET teams_synced_at = end_at + interval '25 hours' WHERE id = 1001`);
+  assert.equal((await mirror.eventTeams(1001)).teams.length, 2);
+
+  // Live event marked final by a 404 elsewhere in its sync (final_at + last_error):
+  // not settled, the age limit still applies
+  await pool.query(`UPDATE re_events SET final_at = now(), last_error = '404: division gone',
+                    teams_synced_at = now() - interval '3 hours' WHERE id = 1002`);
+  assert.equal(await mirror.eventTeams(1002), null);
+
   // Teams never synced / unknown event: null, so reData falls back
   await pool.query('UPDATE re_events SET teams_synced_at = NULL WHERE id = 1004');
   assert.equal(await mirror.eventTeams(1004), null);
@@ -441,8 +456,10 @@ test('mirror: event teams come from the DB when the synced copy is recent, else 
 test('mirror: EVENT_SYNC_READS=off sends every read to the API', { skip }, async () => {
   const { data, sync } = await setup();
   await sync.tick();
-  data.attachMirror(createMirror({ pool, enabled: () => false }));
+  const off = createMirror({ pool, enabled: () => false });
+  data.attachMirror(off);
   calls.length = 0;
   await data.teamEvents(10011, 204, { isCurrentSeason: true });
   assert.deepEqual(calls, ['/teams/10011/events?season[]=204']);
+  assert.equal(await off.eventTeams(1002), null);
 });

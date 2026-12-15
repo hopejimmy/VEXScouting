@@ -1696,7 +1696,8 @@ app.get('/api/events/:eventId', async (req, res) => {
       console.warn(`[event] team count of ${eventId} unavailable: ${err.message}`);
     }
 
-    res.set('Cache-Control', 'public, max-age=300');
+    // A missing team count is usually a passing API problem: don't keep it long
+    res.set('Cache-Control', `public, max-age=${teamCount === null ? 30 : 300}`);
     res.json({
       id: ev.id, sku: ev.sku, name: ev.name, start: ev.start, end: ev.end,
       matchType, season: ev.season, location: ev.location || {},
