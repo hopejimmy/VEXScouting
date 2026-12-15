@@ -6,6 +6,7 @@ import { ReactQueryProvider } from '@/components/providers/react-query-provider'
 import { FavoritesProvider } from '@/contexts/FavoritesContext';
 import { CompareProvider } from '@/contexts/CompareContext';
 import { ScoutingProvider } from '@/contexts/ScoutingContext';
+import { MyTeamProvider } from '@/contexts/MyTeamContext';
 import { AuthProvider } from '@/contexts/AuthContext';
 
 const geist = Geist({
@@ -38,7 +39,9 @@ export default function RootLayout({
             <FavoritesProvider>
               <CompareProvider>
                 <ScoutingProvider>
-                  {children}
+                  <MyTeamProvider>
+                    {children}
+                  </MyTeamProvider>
                 </ScoutingProvider>
               </CompareProvider>
             </FavoritesProvider>

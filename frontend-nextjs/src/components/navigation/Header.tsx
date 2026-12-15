@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import {
-  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList,
+  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList, UserCheck,
 } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useRef, useState, type ComponentType } from 'react';
@@ -15,6 +15,8 @@ import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useScouting } from '@/contexts/ScoutingContext';
+import { useMyTeam } from '@/contexts/MyTeamContext';
+import { MY_TEAM_PROGRAMS } from '@/lib/myTeam';
 import LoginModal from '@/components/auth/LoginModal';
 
 type Icon = ComponentType<{ className?: string }>;
@@ -59,6 +61,7 @@ export function Header() {
   const { compareList, clearCompare } = useCompare();
   const { user, isAuthenticated, logout, hasPermission } = useAuth();
   const { store: scoutingStore } = useScouting();
+  const { followed } = useMyTeam();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isClearOpen, setIsClearOpen] = useState(false);
   // The dialog opens from a menu that closes; focus goes back to that menu's button
@@ -77,6 +80,20 @@ export function Header() {
     ...(isAuthenticated && hasPermission('upload:create') ? [{ icon: Upload, label: 'Upload', path: '/upload' }] : []),
     ...(isAuthenticated && hasPermission('admin:access') ? [{ icon: Settings, label: 'Admin', path: '/admin' }] : []),
   ];
+  // The followed team of each program ("My team: 1234A"); the program is named when both are followed
+  const followedTeams = MY_TEAM_PROGRAMS.flatMap(p => {
+    const t = followed(p);
+    return t ? [{ program: p, number: t.number }] : [];
+  });
+  const myTeamLinks = followedTeams.map(({ program, number }) => ({
+    link: {
+      icon: UserCheck,
+      label: `My team: ${number}${followedTeams.length > 1 ? ` (${program === 'VEXIQ' ? 'VEX IQ' : 'VRC'})` : ''}`,
+      path: `/team/${encodeURIComponent(number)}?matchType=${program}`,
+    },
+    current: pathname === `/team/${number}`,
+  }));
+  const myTeamItems = myTeamLinks.map(({ link, current }) => <MenuLink key={link.path} link={link} current={current} />);
   const teamsActive = teamLinks.some(l => isActive(l.path));
   const teamsCount = favorites.length + compareList.length;
 
@@ -146,6 +163,8 @@ export function Header() {
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content align="start" sideOffset={6} className={menuContent}>
+                    {myTeamItems}
+                    {myTeamItems.length > 0 && <DropdownMenu.Separator className={menuSeparator} />}
                     {teamLinks.map(menuLink)}
                     <DropdownMenu.Separator className={menuSeparator} />
                     {clearItem}
@@ -207,6 +226,7 @@ export function Header() {
                   <DropdownMenu.Label className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                     My Teams
                   </DropdownMenu.Label>
+                  {myTeamItems}
                   {teamLinks.map(menuLink)}
                   {clearItem}
                   <DropdownMenu.Separator className={menuSeparator} />
