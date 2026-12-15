@@ -17,7 +17,7 @@ import { NoteEditor, type EditorTeam } from '@/components/scouting/NoteEditor';
 import { RatingDisplay } from '@/components/scouting/RatingStars';
 import { useEventRankings } from '@/hooks/useEventRankings';
 import { useScouting } from '@/contexts/ScoutingContext';
-import { TAGS, teamHistory, teamKey, eventCsv, hasContent, describeImport, ImportError, IMPORT_MAX_BYTES, type ScoutProgram } from '@/lib/scouting';
+import { TAGS, teamHistory, teamKey, eventCsv, hasContent, describeImport, ImportError, IMPORT_MAX_BYTES, type ScoutProgram, type TeamNote } from '@/lib/scouting';
 import { downloadFile, fileSlug } from '@/lib/download';
 import type { EventRanking } from '@/types/skills';
 
@@ -25,6 +25,9 @@ type Show = 'all' | 'noted' | 'not-noted' | 'picks';
 type Sort = 'rating' | 'strength' | 'skills' | 'number';
 
 const byNumber = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+// stable empty values, so the memoised lists below don't recompute every render
+const NO_NOTES: Record<string, TeamNote> = {};
+const NO_TEAMS: string[] = [];
 
 function ScoutEventPage() {
   const { eventId } = useParams<{ eventId: string }>();
@@ -52,9 +55,9 @@ function ScoutEventPage() {
   }, [loaded, meta, saved, ensureEvent]);
   const withEvent = (fn: () => void) => { if (meta) ensureEvent(meta); fn(); };
 
-  const notes = ev?.teams ?? {};
-  const pickList = ev?.pickList ?? [];
-  const taken = ev?.unavailable ?? [];
+  const notes = ev?.teams ?? NO_NOTES;
+  const pickList = ev?.pickList ?? NO_TEAMS;
+  const taken = ev?.unavailable ?? NO_TEAMS;
 
   const [query, setQuery] = useState('');
   const [show, setShow] = useState<Show>('all');
