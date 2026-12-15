@@ -325,7 +325,7 @@ test('a season whose list fails waits an hour and does not stop the round', { sk
   let summary = await sync.tick();
   assert.equal(summary.stoppedBy, 'done');
   assert.equal(summary.lists, 1);
-  assert.equal(summary.errors >= 1, true);
+  assert.deepEqual([summary.listErrors, summary.errors], [1, 0]);
   assert.ok(summary.events > 0, 'events of the listed season still synced');
   const [s] = await rows(`SELECT list_error IS NOT NULL AS err, list_failed_at IS NOT NULL AS failed
     FROM re_sync_seasons WHERE season_id = 196`);
@@ -341,6 +341,21 @@ test('a season whose list fails waits an hour and does not stop the round', { sk
   assert.equal(summary.lists, 1);
   assert.deepEqual(await rows(`SELECT list_error, list_failed_at, list_shape FROM re_sync_seasons WHERE season_id = 196`),
     [{ list_error: null, list_failed_at: null, list_shape: 2 }]);
+});
+
+test('the current season is tried again 10 minutes after its list failed', { skip }, async () => {
+  const { sync } = await setup({ current: { VRC: 204, VEXIQ: null } });
+  failing = { '/events?season[]=204': 500 };
+  let summary = await sync.tick();
+  assert.equal(summary.listErrors, 1);
+  failing = {};
+  await pool.query(`UPDATE re_sync_seasons SET list_failed_at = now() - interval '5 minutes'`);
+  calls.length = 0;
+  await sync.tick();
+  assert.ok(!calls.includes('/events?season[]=204'), 'not within 10 minutes');
+  await pool.query(`UPDATE re_sync_seasons SET list_failed_at = now() - interval '11 minutes'`);
+  summary = await sync.tick();
+  assert.equal(summary.lists, 1);
 });
 
 test('an earlier season added by the admin is listed once and its events synced once', { skip }, async () => {

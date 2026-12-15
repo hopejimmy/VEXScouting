@@ -53,7 +53,8 @@ export const RULES = {
   monthTeams: '1 day',     // starts within 30 days
   laterTeams: '7 days',
   currentList: '1 hour',
-  listRetry: '1 hour',     // a season whose list failed is tried again after this
+  listRetry: '1 hour',     // an earlier season whose list failed is tried again after this
+  currentListRetry: '10 minutes',   // the current season's list, after a failure
   // A finished event without a scored match is asked again this often,
   // until this long after its end.
   lateResults: '7 days',
@@ -315,7 +316,7 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     const startCalls = client.stats().backgroundCalls;
     const used = () => client.stats().backgroundCalls - startCalls;
     const summary = { startedAt: new Date().toISOString(), finishedAt: null, calls: 0,
-      lists: 0, events: 0, errors: 0, stoppedBy: 'done', error: null };
+      lists: 0, listErrors: 0, events: 0, errors: 0, stoppedBy: 'done', error: null };
     try {
       const current = await currentSeasons();
       for (const program of SYNC_PROGRAMS) {
@@ -328,16 +329,18 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
          WHERE (list_synced_at IS NULL
                 OR list_shape IS DISTINCT FROM $3
                 OR (season_id = ANY($1::int[]) AND list_synced_at < now() - $2::interval))
-           AND (list_failed_at IS NULL OR list_failed_at < now() - $4::interval)
+           AND (list_failed_at IS NULL OR list_failed_at < now()
+                - CASE WHEN season_id = ANY($1::int[]) THEN $5::interval ELSE $4::interval END)
          ORDER BY season_id DESC`,
-        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList, EVENT_SHAPE, RULES.listRetry]);
+        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList, EVENT_SHAPE, RULES.listRetry,
+          RULES.currentListRetry]);
       for (const l of lists) {
         if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
         try {
           await syncSeasonList(l.program, l.season_id);
           summary.lists++;
         } catch (err) {
-          summary.errors++;
+          summary.listErrors++;   // apart from errors (events): the admin page shows the season's list error
           console.warn(`[event-sync] ${l.program} season ${l.season_id} list failed: ${err.message}`);
         }
       }
