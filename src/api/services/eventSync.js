@@ -53,6 +53,7 @@ export const RULES = {
   monthTeams: '1 day',     // starts within 30 days
   laterTeams: '7 days',
   currentList: '1 hour',
+  listRetry: '1 hour',     // a season whose list failed is tried again after this
   // A finished event without a scored match is asked again this often,
   // until this long after its end.
   lateResults: '7 days',
@@ -132,6 +133,7 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
       PRIMARY KEY (program, season_id))`);
     // EVENT_SHAPE the season's events were stored with (older → listed again)
     await pool.query('ALTER TABLE re_sync_seasons ADD COLUMN IF NOT EXISTS list_shape INTEGER');
+    await pool.query('ALTER TABLE re_sync_seasons ADD COLUMN IF NOT EXISTS list_failed_at TIMESTAMPTZ');
     await pool.query(`CREATE TABLE IF NOT EXISTS re_events (
       id INTEGER PRIMARY KEY,
       season_id INTEGER NOT NULL,
@@ -195,13 +197,13 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
           end_at = EXCLUDED.end_at, body = EXCLUDED.body, listed_at = EXCLUDED.listed_at`,
         [JSON.stringify(events), seasonId, program]);
       await pool.query(
-        `UPDATE re_sync_seasons SET list_synced_at = now(), list_error = NULL, list_shape = $3
+        `UPDATE re_sync_seasons SET list_synced_at = now(), list_error = NULL, list_failed_at = NULL, list_shape = $3
           WHERE program = $1 AND season_id = $2`,
         [program, seasonId, EVENT_SHAPE]);
       return events.length;
     } catch (err) {
       await pool.query(
-        `UPDATE re_sync_seasons SET list_error = $3 WHERE program = $1 AND season_id = $2`,
+        `UPDATE re_sync_seasons SET list_error = $3, list_failed_at = now() WHERE program = $1 AND season_id = $2`,
         [program, seasonId, err.message.slice(0, 500)]);
       throw err;
     }
@@ -320,17 +322,24 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         if (current[program]) await addSeason(program, current[program]);
       }
 
+      // A season whose list failed waits listRetry; a failure doesn't stop the round
       const { rows: lists } = await pool.query(`
         SELECT program, season_id FROM re_sync_seasons
-         WHERE list_synced_at IS NULL
-            OR list_shape IS DISTINCT FROM $3
-            OR (season_id = ANY($1::int[]) AND list_synced_at < now() - $2::interval)
+         WHERE (list_synced_at IS NULL
+                OR list_shape IS DISTINCT FROM $3
+                OR (season_id = ANY($1::int[]) AND list_synced_at < now() - $2::interval))
+           AND (list_failed_at IS NULL OR list_failed_at < now() - $4::interval)
          ORDER BY season_id DESC`,
-        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList, EVENT_SHAPE]);
+        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList, EVENT_SHAPE, RULES.listRetry]);
       for (const l of lists) {
         if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
-        await syncSeasonList(l.program, l.season_id);
-        summary.lists++;
+        try {
+          await syncSeasonList(l.program, l.season_id);
+          summary.lists++;
+        } catch (err) {
+          summary.errors++;
+          console.warn(`[event-sync] ${l.program} season ${l.season_id} list failed: ${err.message}`);
+        }
       }
 
       const syncedThisRound = new Set();
