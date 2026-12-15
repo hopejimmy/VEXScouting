@@ -113,7 +113,13 @@ export function parseSearch(query = {}, now = Date.now()) {
   const q = text(query.q, LIMITS.maxQuery);
   if (q) {
     if (q.length < LIMITS.minQuery) throw new SearchError(`Search text needs at least ${LIMITS.minQuery} characters`);
-    p.words = q.toLowerCase().split(' ').slice(0, LIMITS.maxWords);
+    const words = q.toLowerCase().split(' ');
+    if (words.length > LIMITS.maxWords) throw new SearchError(`Search text can have at most ${LIMITS.maxWords} words`);
+    // At least one word of 2+ letters or digits: "- -" would match every event
+    if (!words.some(w => (w.match(/[\p{L}\p{N}]/gu) || []).length >= LIMITS.minQuery)) {
+      throw new SearchError(`Search text needs a word of at least ${LIMITS.minQuery} letters or digits`);
+    }
+    p.words = words;
   }
 
   const teams = text(query.teams, 1000);
@@ -136,6 +142,7 @@ export function parseSearch(query = {}, now = Date.now()) {
     if (!PROGRAMS.includes(program)) throw new SearchError('program must be VRC or VEXIQ');
     p.program = program;
   }
+  if (query.near !== undefined && typeof query.near !== 'string') throw new SearchError('near must be latitude,longitude');
   const near = text(query.near, 40);
   if (near) {
     const m = NEAR.exec(near);
@@ -162,13 +169,27 @@ export function parseSearch(query = {}, now = Date.now()) {
 
 /** A stable cache key for parsed search params. */
 export function searchKey(p) {
+  // today only orders searches without dates
   return JSON.stringify([p.from, p.to, p.words, p.teams, p.mine, p.program, p.area, p.country, p.region,
-    p.near, p.limit, p.offset, p.today, p.facets]);
+    p.near, p.limit, p.offset, p.from ? null : p.today, p.facets]);
 }
 
-/** A request URL for the log, with the user's position (near=) blanked out. */
+/**
+ * A request URL for the log, with the user's position blanked out: any
+ * parameter whose decoded name is near (near=, near[]=, %6Eear=, NEAR=).
+ */
 export function redactUrl(url) {
-  return String(url).replace(/([?&]near=)[^&#]*/gi, '$1-');
+  const s = String(url);
+  const q = s.indexOf('?');
+  if (q < 0) return s;
+  const params = s.slice(q + 1).split('&').map((part) => {
+    const eq = part.indexOf('=');
+    const rawKey = eq < 0 ? part : part.slice(0, eq);
+    let key = rawKey;
+    try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch { /* keep it raw */ }
+    return /^\s*near\s*(\[|\.|$)/i.test(key) ? `${rawKey}=-` : part;
+  });
+  return `${s.slice(0, q)}?${params.join('&')}`;
 }
 
 const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
@@ -267,7 +288,11 @@ export async function searchEvents(pool, p) {
      ORDER BY ${order}
      LIMIT ${limit} OFFSET ${offset}`, v);
 
-  const total = rows.length ? Number(rows[0].total) : 0;
+  let total = rows.length ? Number(rows[0].total) : 0;
+  if (!rows.length && p.offset > 0) {
+    // Past the end (e.g. the list shrank between pages): the window count had no row to ride on
+    ({ rows: [{ n: total }] } = await pool.query(`SELECT count(*)::int AS n FROM re_events e ${where}`, values));
+  }
   const events = rows.map(slimRow);
 
   // Team counts (and my teams) for this page only; null when the event's teams were never synced
@@ -285,7 +310,8 @@ export async function searchEvents(pool, p) {
       if (p.teams) e.myTeams = c?.mine || [];
     }
   }
-  if (p.teams) for (const e of events) e.myTeams ??= [];
+  // Never-synced teams: unknown (null), not "none of my teams"
+  if (p.teams) for (const e of events) if (e.myTeams === undefined) e.myTeams = null;
 
   const result = {
     events, total, offset: p.offset, limit: p.limit,
@@ -326,7 +352,9 @@ export function createSearchCache({ ttlMs = 5 * 60 * 1000, max = 300, now = Date
     get(key) {
       const hit = map.get(key);
       if (!hit) return null;
-      if (hit.expiresAt <= now()) { map.delete(key); return null; }
+      map.delete(key);
+      if (hit.expiresAt <= now()) return null;
+      map.set(key, hit);   // most recently used last: evicted last
       return hit.value;
     },
     set(key, value) {

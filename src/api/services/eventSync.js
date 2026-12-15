@@ -31,7 +31,7 @@
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
-import { reData as defaultData, isScoredMatch } from './reData.js';
+import { reData as defaultData, isScoredMatch, EVENT_SHAPE } from './reData.js';
 import { re as defaultClient } from './reClient.js';
 
 export const SYNC_PROGRAMS = ['VRC', 'VEXIQ'];
@@ -130,6 +130,8 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
       list_synced_at TIMESTAMPTZ,
       list_error TEXT,
       PRIMARY KEY (program, season_id))`);
+    // EVENT_SHAPE the season's events were stored with (older → listed again)
+    await pool.query('ALTER TABLE re_sync_seasons ADD COLUMN IF NOT EXISTS list_shape INTEGER');
     await pool.query(`CREATE TABLE IF NOT EXISTS re_events (
       id INTEGER PRIMARY KEY,
       season_id INTEGER NOT NULL,
@@ -193,8 +195,9 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
           end_at = EXCLUDED.end_at, body = EXCLUDED.body, listed_at = EXCLUDED.listed_at`,
         [JSON.stringify(events), seasonId, program]);
       await pool.query(
-        `UPDATE re_sync_seasons SET list_synced_at = now(), list_error = NULL WHERE program = $1 AND season_id = $2`,
-        [program, seasonId]);
+        `UPDATE re_sync_seasons SET list_synced_at = now(), list_error = NULL, list_shape = $3
+          WHERE program = $1 AND season_id = $2`,
+        [program, seasonId, EVENT_SHAPE]);
       return events.length;
     } catch (err) {
       await pool.query(
@@ -320,9 +323,10 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
       const { rows: lists } = await pool.query(`
         SELECT program, season_id FROM re_sync_seasons
          WHERE list_synced_at IS NULL
+            OR list_shape IS DISTINCT FROM $3
             OR (season_id = ANY($1::int[]) AND list_synced_at < now() - $2::interval)
          ORDER BY season_id DESC`,
-        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList]);
+        [SYNC_PROGRAMS.map(p => current[p]).filter(Boolean), RULES.currentList, EVENT_SHAPE]);
       for (const l of lists) {
         if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
         await syncSeasonList(l.program, l.season_id);

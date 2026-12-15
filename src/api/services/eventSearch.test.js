@@ -46,7 +46,11 @@ test('dates: real dates, one form at a time, ranges of at most 31 days', () => {
 test('text, teams, program, area and paging are checked', () => {
   bad({ q: 'a' }, /at least 2/);
   bad({ q: 'x'.repeat(LIMITS.maxQuery + 1) }, /longer than/);
-  assert.equal(parseSearch({ q: 'a b c d e f g h' }).words.length, LIMITS.maxWords);
+  assert.equal(parseSearch({ q: 'vex a b c d e' }).words.length, LIMITS.maxWords);
+  bad({ q: 'vex a b c d e f' }, /at most 6 words/);
+  bad({ q: '- -' }, /a word of at least 2 letters or digits/);
+  bad({ q: 'a b' }, /a word of at least 2 letters or digits/);
+  assert.deepEqual(parseSearch({ q: '江苏 -' }).words, ['江苏', '-']);
   bad({ teams: '1234A,12-34', mine: '1' }, /Not a team number/);
   bad({ teams: Array.from({ length: 101 }, (_, i) => `${i}A`).join(','), mine: '1' }, /At most 100/);
   bad({ mine: '1', date: '2026-12-13' }, /needs teams/);
@@ -79,6 +83,9 @@ test('near: rounded to about 1 km, range-checked, and switches the default area 
   bad({ date: '2026-12-13', near: '0,181' }, /latitude,longitude/);
   bad({ date: '2026-12-13', near: 'Toronto' }, /latitude,longitude/);
   bad({ date: '2026-12-13', near: '43.6' }, /latitude,longitude/);
+  // near[]= and near[x]= reach req.query.near as an array / object (and could slip past the log redaction)
+  bad({ date: '2026-12-13', near: ['43.65,-79.38'] }, /latitude,longitude/);
+  bad({ date: '2026-12-13', near: { a: '43.65,-79.38' } }, /latitude,longitude/);
 });
 
 test('searchKey tells searches apart, including by position', () => {
@@ -89,6 +96,9 @@ test('searchKey tells searches apart, including by position', () => {
   assert.notEqual(searchKey(a), searchKey(b));
   assert.notEqual(searchKey(b), searchKey(c));
   assert.equal(searchKey(b), searchKey(d));
+  // today only matters without dates
+  assert.equal(searchKey(parseSearch({ date: '2026-12-13', today: '2026-12-12' })), searchKey(a));
+  assert.notEqual(searchKey(parseSearch({ q: 'cup', today: '2026-12-12' })), searchKey(parseSearch({ q: 'cup', today: '2026-12-13' })));
 });
 
 test('redactUrl keeps the position out of the request log', () => {
@@ -97,6 +107,14 @@ test('redactUrl keeps the position out of the request log', () => {
   assert.equal(redactUrl('/api/events?NEAR=43.65%2C-79.38'), '/api/events?NEAR=-');
   assert.equal(redactUrl('/api/events?date=2026-12-13'), '/api/events?date=2026-12-13');
   assert.equal(redactUrl('/api/teams/1234A?nearby=1'), '/api/teams/1234A?nearby=1');
+  // spellings Express also reads as near
+  assert.equal(redactUrl('/api/events?near[]=43.65,-79.38&date=x'), '/api/events?near[]=-&date=x');
+  assert.equal(redactUrl('/api/events?near%5B%5D=43.65,-79.38'), '/api/events?near%5B%5D=-');
+  assert.equal(redactUrl('/api/events?%6Eear=43.65,-79.38'), '/api/events?%6Eear=-');
+  assert.equal(redactUrl('/api/events?near.lat=43.65'), '/api/events?near.lat=-');
+  assert.equal(redactUrl('/api/events?near'), '/api/events?near=-');
+  assert.equal(redactUrl('/api/events?q=%E0%A4%A&near=1,2'), '/api/events?q=%E0%A4%A&near=-');   // bad escapes elsewhere
+  assert.equal(redactUrl('/api/events'), '/api/events');
 });
 
 test('the search cache expires entries and keeps at most max', () => {
@@ -110,6 +128,14 @@ test('the search cache expires entries and keeps at most max', () => {
   t = 1000;
   assert.equal(cache.get('c'), null);
   assert.equal(cache.size(), 1);
+  // the least recently used goes first: a shared entry outlives one-off keys
+  t = 0;
+  cache.set('shared', 1);
+  cache.set('x', 2);
+  cache.get('shared');
+  cache.set('y', 3);
+  assert.equal(cache.get('shared'), 1);
+  assert.equal(cache.get('x'), null);
 });
 
 // ---- slimEvent: coordinates and session dates ------------------------------------
@@ -265,7 +291,7 @@ test('my teams: only their events, each with which of my teams are there', { ski
   assert.equal(day.total, 6);
   assert.deepEqual(day.events.find(e => e.id === 101).myTeams, ['1234A']);
   assert.deepEqual(day.events.find(e => e.id === 106).myTeams, []);
-  assert.deepEqual(day.events.find(e => e.id === 102).myTeams, []);   // teams never synced
+  assert.equal(day.events.find(e => e.id === 102).myTeams, null);   // teams never synced: unknown
 });
 
 test('filters: program, country, state', { skip }, async () => {
@@ -280,8 +306,11 @@ test('paging: limit, offset and nextOffset', { skip }, async () => {
   const b = await search({ date: '2026-12-13', limit: '4', offset: '4' });
   assert.deepEqual([b.events.length, b.nextOffset], [2, null]);
   assert.deepEqual([...ids(a), ...ids(b)], ids(await search({ date: '2026-12-13' })));
+  // past the end (the list shrank between pages): still the real total
   const none = await search({ date: '2026-12-13', offset: '100' });
-  assert.deepEqual([none.events.length, none.total, none.nextOffset], [0, 0, null]);
+  assert.deepEqual([none.events.length, none.total, none.nextOffset], [0, 6, null]);
+  const nothing = await search({ date: '2020-01-01' });
+  assert.deepEqual([nothing.events.length, nothing.total, nothing.nextOffset], [0, 0, null]);
 });
 
 test('facets: countries for the search without place filters, states of the area', { skip }, async () => {

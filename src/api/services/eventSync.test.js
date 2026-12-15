@@ -333,6 +333,14 @@ test('an earlier season added by the admin is listed once and its events synced 
   summary = await sync.tick();
   assert.deepEqual([summary.lists, summary.events, calls.length], [0, 0, 0], 'not a current season: not listed again');
 
+  // stored with an older event shape (before coordinates / sessions): listed again, once
+  await pool.query(`UPDATE re_sync_seasons SET list_shape = NULL`);
+  summary = await sync.tick();
+  assert.deepEqual([summary.lists, summary.events, calls.length], [1, 0, 1], 'older shape: listed again');
+  calls.length = 0;
+  summary = await sync.tick();
+  assert.deepEqual([summary.lists, calls.length], [0, 0]);
+
   const status = await sync.status();
   assert.deepEqual(status.seasons.map(s => [s.program, s.seasonId, s.events, s.final]), [['VEXIQ', 196, 1, 1]]);
   assert.equal(status.teamRows, 2);

@@ -52,6 +52,12 @@ export function sessionDates(e) {
   return dates.length >= 2 ? dates : null;
 }
 
+// Version of the fields slimEvent keeps. The event sync stores slimEvent
+// output (re_events.body) and lists a season again when it was stored with an
+// older version: bump this when adding a field the stored events should get.
+// 2: location.coordinates and league sessions.
+export const EVENT_SHAPE = 2;
+
 export function slimEvent(e) {
   if (!e) return null;
   const coords = e.location ? coordinates(e.location.coordinates) : null;
