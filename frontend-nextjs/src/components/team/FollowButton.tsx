@@ -22,11 +22,22 @@ export function FollowButton({ team }: { team: Team }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
+  const program = team.matchType;
+  const number = team.teamNumber.toUpperCase();
+  // Shown only while the team is still followed and not a favorite: the heart, or
+  // another tab unfollowing, closes it for good.
+  const showPrompt = askFavorite && loaded && isProgram(program)
+    && followed(program)?.number === number && !isFavorite(team.teamNumber, program);
+  useEffect(() => {
+    if (askFavorite && !showPrompt) setAskFavorite(false);
+  }, [askFavorite, showPrompt]);
+
   // Escape or a click outside closes the prompt. Listening on document, not the
   // wrapper: Safari doesn't focus a clicked button, so key events may not reach it.
   useEffect(() => {
-    if (!askFavorite) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closePrompt(); };
+    if (!showPrompt) return;
+    // An Escape already used by a Radix layer (e.g. the season Select) is theirs.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) closePrompt(); };
     const onDown = (e: PointerEvent) => {
       if (!wrapRef.current?.contains(e.target as Node)) setAskFavorite(false);
     };
@@ -36,7 +47,7 @@ export function FollowButton({ team }: { team: Team }) {
       document.removeEventListener('keydown', onKey);
       document.removeEventListener('pointerdown', onDown);
     };
-  }, [askFavorite]);
+  }, [showPrompt]);
 
   /** Close and put focus back on Follow, so keyboard users don't land at the top of the page. */
   function closePrompt() {
@@ -44,10 +55,8 @@ export function FollowButton({ team }: { team: Team }) {
     buttonRef.current?.focus();
   }
 
-  const program = team.matchType;
   if (!loaded || !isProgram(program)) return null;   // only VRC and VEX IQ are followed
 
-  const number = team.teamNumber.toUpperCase();
   const current = followed(program);
   const following = current?.number === number;
   const label = following
@@ -83,8 +92,7 @@ export function FollowButton({ team }: { team: Team }) {
       </Button>
 
       <div aria-live="polite">
-        {/* Hidden again if the team gets favorited (heart) or unfollowed (other tab). */}
-        {askFavorite && following && !isFavorite(team.teamNumber, program) && (
+        {showPrompt && (
           <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-md border border-gray-200 bg-white p-3 text-sm shadow-lg">
             <p className="text-gray-800">
               Following {number}. Add it to your favorites too?
