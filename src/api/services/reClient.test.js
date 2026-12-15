@@ -125,7 +125,8 @@ test('when the API is over quota, the last known answer is served', async () => 
   const api = fakeApi({
     '/events/9': () => (limited ? { status: 429, body: { message: 'Too Many Attempts.' }, headers: { 'retry-after': '0' } } : { id: 9, name: 'Old name' }),
   });
-  const re = client(api.fetchImpl, { now: () => t, userWaitMs: 200 });
+  // minPauseMs 0: the retry itself gets the second 429 (not the busy timeout)
+  const re = client(api.fetchImpl, { now: () => t, userWaitMs: 200, minPauseMs: 0 });
   await re.get('/events/9', { ttl: MINUTE });
   t += 2 * MINUTE;
   limited = true;
@@ -137,8 +138,30 @@ test('when the API is over quota, the last known answer is served', async () => 
 
 test('a 429 with nothing cached becomes a 503 error', async () => {
   const api = fakeApi({ '/x': { status: 429, body: {}, headers: { 'retry-after': '0' } } });
-  const re = client(api.fetchImpl, { userWaitMs: 200 });
+  const re = client(api.fetchImpl, { userWaitMs: 200, minPauseMs: 0 });
   await assert.rejects(re.get('/x', { ttl: MINUTE }), (err) => err.status === 503);
+  assert.equal(api.calls.length, 2, 'tried, paused, retried once');
+});
+
+test('Retry-After: 0 still pauses (minPauseMs) and each pause is logged once', async () => {
+  const times = [];
+  const limited = () => { times.push(Date.now()); return { status: 429, body: {}, headers: { 'retry-after': '0' } }; };
+  const api = fakeApi({ '/x': limited, '/y': limited });
+  const re = client(api.fetchImpl, { minPauseMs: 150, userWaitMs: 2000 });
+  const warn = console.warn;
+  const logs = [];
+  console.warn = (m) => logs.push(m);
+  try {
+    // Two calls hit the limit together: one pause, one log line; both retry once after it
+    const results = await Promise.allSettled([re.get('/x', { ttl: MINUTE }), re.get('/y', { ttl: MINUTE })]);
+    assert.ok(results.every(r => r.status === 'rejected' && r.reason.status === 503));
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(api.calls.length, 4);
+  assert.ok(times[2] - times[0] >= 140, `retried after ${times[2] - times[0]} ms, not at once`);
+  assert.equal(logs.length, 2, 'one line per pause (first hit, then the retry), not one per call');
+  assert.match(logs[0], /rate limit hit; pausing \d+s/);
 });
 
 test('a 404 is passed on, not replaced by a stale copy', async () => {

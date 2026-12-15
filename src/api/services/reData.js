@@ -139,13 +139,26 @@ export function createReData(client = defaultClient) {
     });
   }
 
-  async function eventTeams(eventId) {
+  /**
+   * Teams of an event and when that list was fetched (ISO, or null if unknown):
+   * from the event mirror when its copy is recent enough, else the VEX API.
+   */
+  async function eventTeamsWithTime(eventId) {
+    const local = await fromMirror('eventTeams', eventId);
+    if (local) return { teams: local.teams, updatedAt: local.syncedAt };
     const ev = await event(eventId);
-    return client.get(`/events/${encodeURIComponent(eventId)}/teams`, {
+    const path = `/events/${encodeURIComponent(eventId)}/teams`;
+    const teams = await client.get(path, {
       all: true,
       transform: (items) => items.map(slimEventTeam),
       ttl: () => EVENT_TEAMS_TTL(ev),
     });
+    const at = client.fetchedAt(path, { all: true });
+    return { teams, updatedAt: at ? new Date(at).toISOString() : null };
+  }
+
+  async function eventTeams(eventId) {
+    return (await eventTeamsWithTime(eventId)).teams;
   }
 
   /** Every award of a team in a season (one call instead of one per event). */
@@ -220,7 +233,7 @@ export function createReData(client = defaultClient) {
   }
 
   return {
-    teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, teamSeasonAwards, programSeasons, programs,
+    teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, eventTeamsWithTime, teamSeasonAwards, programSeasons, programs,
     refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards, eventsBySku,
     attachMirror(m) { mirror = m; },
   };

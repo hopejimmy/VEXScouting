@@ -21,9 +21,9 @@ import { startDailyRefresh, startSeasonSync, startGradeBackfill, jobState, SKILL
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
 import { buildEventRankings } from './services/eventRankings.js';
-import { supportedPrograms, FALLBACK_PROGRAMS, SUPPORTED_MATCH_TYPES } from './services/programs.js';
+import { supportedPrograms, FALLBACK_PROGRAMS, SUPPORTED_MATCH_TYPES, SUPPORTED_PROGRAMS } from './services/programs.js';
 import { re, ReError } from './services/reClient.js';
-import { reData } from './services/reData.js';
+import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
 
@@ -1668,6 +1668,47 @@ app.get('/api/events/:eventId/teams/:teamNumber/division', async (req, res) => {
   }
 });
 
+/**
+ * An event's details for the event pages' header: name, dates, place,
+ * program, season, divisions, team count and phase ('upcoming' | 'live' |
+ * 'finished'). From the event mirror (Postgres) when the event is synced, so
+ * usually no VEX API call; only VRC and VEX IQ events.
+ */
+app.get('/api/events/:eventId', async (req, res) => {
+  const { eventId } = req.params;
+  if (!/^\d{1,9}$/.test(eventId)) return res.status(400).json({ error: 'Invalid event ID' });
+  try {
+    let ev;
+    try {
+      ev = await reData.event(eventId);
+    } catch (err) {
+      if (err instanceof ReError && err.status === 404) return res.status(404).json({ error: 'Event not found on RobotEvents' });
+      throw err;
+    }
+    const matchType = SUPPORTED_PROGRAMS[ev?.program?.id];
+    if (!ev || !matchType) return res.status(404).json({ error: 'Not a VRC or VEX IQ event' });
+
+    // The team count is a nice-to-have: leave it out rather than fail the header
+    let teamCount = null;
+    try {
+      teamCount = (await reData.eventTeamsWithTime(eventId)).teams.length;
+    } catch (err) {
+      console.warn(`[event] team count of ${eventId} unavailable: ${err.message}`);
+    }
+
+    // A missing team count is usually a passing API problem: don't keep it long
+    res.set('Cache-Control', `public, max-age=${teamCount === null ? 30 : 300}`);
+    res.json({
+      id: ev.id, sku: ev.sku, name: ev.name, start: ev.start, end: ev.end,
+      matchType, season: ev.season, location: ev.location || {},
+      divisions: ev.divisions || [], level: ev.level, type: ev.event_type,
+      teamCount, phase: eventPhase(ev),
+    });
+  } catch (error) {
+    sendVexError(res, error, 'Error fetching event');
+  }
+});
+
 // Get event rankings - teams in a specific event with their world rankings
 app.get('/api/events/:eventId/rankings', async (req, res) => {
   const { eventId } = req.params;
@@ -1714,9 +1755,10 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
 
     // Step 1b: All teams registered for the event (grades and team details);
     // narrowed to the division below when one was requested.
-    let allTeams = await reData.eventTeams(eventId);
-    const teamsFetchedAt = re.fetchedAt(`/events/${eventId}/teams`, { all: true });
-    const teamsUpdatedAt = teamsFetchedAt ? new Date(teamsFetchedAt).toISOString() : null;
+    // From the event mirror when its copy is recent enough (no VEX API call).
+    const eventTeams = await reData.eventTeamsWithTime(eventId);
+    let allTeams = eventTeams.teams;
+    const teamsUpdatedAt = eventTeams.updatedAt;
 
     // If filtering by division, narrow allTeams to only those in the division.
     // Before a multi-division event, neither rankings nor a schedule exist, so

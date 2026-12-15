@@ -37,6 +37,9 @@ export function createReClient({
   perMinute = Number(process.env.RE_RATE_PER_MIN || 90),
   burst = Number(process.env.RE_RATE_BURST || 10),
   userWaitMs = 8000,
+  // Shortest pause after a 429: the API sometimes says "Retry-After: 0", and
+  // retrying at once only earns another 429 (and a log line each time).
+  minPauseMs = 5000,
   memMax = 2000,
   now = Date.now,
 } = {}) {
@@ -114,11 +117,13 @@ export function createReClient({
       if (res.status !== 429) return res;
       stats.rateLimited++;
       const header = parseInt(res.headers.get('retry-after'), 10);
-      const retryAfter = Number.isFinite(header) && header >= 0 ? header : 20;
-      pausedUntil = Math.max(pausedUntil, now() + retryAfter * 1000);
+      const pauseMs = Math.max(minPauseMs, (Number.isFinite(header) && header >= 0 ? header : 20) * 1000);
+      // One log line per pause, not one per call that runs into it
+      const alreadyPaused = pausedUntil > now();
+      pausedUntil = Math.max(pausedUntil, now() + pauseMs);
       tokens = 0;
+      if (!alreadyPaused) console.warn(`[re-client] VEX API rate limit hit; pausing ${Math.round(pauseMs / 1000)}s`);
       if (attempt >= (priority === 'background' ? 5 : 1)) return res;
-      console.warn(`[re-client] VEX API rate limit hit; pausing ${retryAfter}s`);
     }
   }
 

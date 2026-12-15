@@ -9,7 +9,7 @@ import pg from 'pg';
 import { createReClient, MINUTE } from './reClient.js';
 import { createReData } from './reData.js';
 import { createEventSync } from './eventSync.js';
-import { createMirror } from './mirror.js';
+import { createMirror, teamsMaxAgeMs } from './mirror.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -387,11 +387,79 @@ test('mirror: an incomplete season falls back to the API; events failing for goo
   assert.deepEqual(await mirror.seasonCoverage(204), { teams: true, awards: true });
 });
 
+test('teamsMaxAgeMs: about twice the sync interval for the event phase', () => {
+  const t = Date.UTC(2026, 11, 15);
+  const at = (days) => new Date(t + days * DAY);
+  const e = (startDays, endDays) => ({ start_at: at(startDays), end_at: at(endDays) });
+  assert.equal(teamsMaxAgeMs(e(-10, -9), t), 0, 'finished: only a settled copy is used (eventTeams)');
+  assert.equal(teamsMaxAgeMs({ start_at: null, end_at: null }, t), 14 * DAY, 'no dates: weekly, like the sync');
+  assert.equal(teamsMaxAgeMs(e(0, 1), t), 2 * HOUR, 'live weekend event');
+  assert.equal(teamsMaxAgeMs(e(-1, -1), t), 2 * HOUR, 'ended yesterday: still live for 3 days');
+  assert.equal(teamsMaxAgeMs(e(-40, 60), t), 2 * DAY, 'league (synced daily)');
+  assert.equal(teamsMaxAgeMs(e(3, 4), t), 2 * HOUR, 'starts within 7 days');
+  assert.equal(teamsMaxAgeMs(e(20, 21), t), 2 * DAY, 'within 30 days');
+  assert.equal(teamsMaxAgeMs(e(60, 61), t), 14 * DAY, 'later');
+  assert.equal(teamsMaxAgeMs({ start_at: at(0.5), end_at: null }, t), 2 * HOUR, 'no end date');
+});
+
+test('mirror: event teams come from the DB when the synced copy is recent, else from the API', { skip }, async () => {
+  const { data, sync } = await setup();
+  await sync.tick();
+  const mirror = createMirror({ pool, enabled: () => true });
+  data.attachMirror(mirror);
+  calls.length = 0;
+
+  // Live event, synced just now: from the DB, same shape as the API's slim teams
+  const live = await data.eventTeamsWithTime(1002);
+  assert.deepEqual(live.teams, [
+    { id: 10021, number: '1002A', team_name: 'T1002a', organization: 'Org', grade: 'High School' },
+    { id: 10022, number: '1002B', team_name: 'T1002B', organization: 'Org', grade: 'High School' },
+  ]);
+  const [{ teams_synced_at: syncedAt }] = await rows('SELECT teams_synced_at FROM re_events WHERE id = 1002');
+  assert.equal(live.updatedAt, syncedAt.toISOString());
+  assert.deepEqual(await data.eventTeams(1003), (await data.eventTeamsWithTime(1003)).teams);
+  assert.deepEqual(calls, [], 'no API calls');
+
+  // Finished (final) event: any age is fine
+  await pool.query(`UPDATE re_events SET teams_synced_at = now() - interval '200 days' WHERE id = 1001`);
+  assert.equal((await data.eventTeamsWithTime(1001)).teams.length, 2);
+  assert.deepEqual(calls, []);
+
+  // Live event whose copy is 3 h old (sync stalled): asked from the API
+  await pool.query(`UPDATE re_events SET teams_synced_at = now() - interval '3 hours' WHERE id = 1002`);
+  const fresh = await data.eventTeamsWithTime(1002);
+  assert.deepEqual(calls, ['/events/1002/teams']);
+  assert.equal(fresh.teams.length, 2);
+  assert.ok(Date.now() - Date.parse(fresh.updatedAt) < 60_000, 'the API copy\'s own time');
+
+  // Finished but its final sync never happened, copy from before the event:
+  // not settled, so the API is asked
+  await pool.query(`UPDATE re_events SET final_at = NULL, teams_synced_at = start_at - interval '20 days' WHERE id = 1001`);
+  assert.equal(await mirror.eventTeams(1001), null);
+  // ...but a copy synced after the event's last day is settled even without the final sync
+  await pool.query(`UPDATE re_events SET teams_synced_at = end_at + interval '25 hours' WHERE id = 1001`);
+  assert.equal((await mirror.eventTeams(1001)).teams.length, 2);
+
+  // Live event marked final by a 404 elsewhere in its sync (final_at + last_error):
+  // not settled, the age limit still applies
+  await pool.query(`UPDATE re_events SET final_at = now(), last_error = '404: division gone',
+                    teams_synced_at = now() - interval '3 hours' WHERE id = 1002`);
+  assert.equal(await mirror.eventTeams(1002), null);
+
+  // Teams never synced / unknown event: null, so reData falls back
+  await pool.query('UPDATE re_events SET teams_synced_at = NULL WHERE id = 1004');
+  assert.equal(await mirror.eventTeams(1004), null);
+  assert.equal(await mirror.eventTeams(999999), null);
+  assert.equal(await mirror.eventTeams('abc'), null);
+});
+
 test('mirror: EVENT_SYNC_READS=off sends every read to the API', { skip }, async () => {
   const { data, sync } = await setup();
   await sync.tick();
-  data.attachMirror(createMirror({ pool, enabled: () => false }));
+  const off = createMirror({ pool, enabled: () => false });
+  data.attachMirror(off);
   calls.length = 0;
   await data.teamEvents(10011, 204, { isCurrentSeason: true });
   assert.deepEqual(calls, ['/teams/10011/events?season[]=204']);
+  assert.equal(await off.eventTeams(1002), null);
 });
