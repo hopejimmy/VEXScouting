@@ -5,7 +5,7 @@
 // following a team that isn't a favorite, asks once whether to add it
 // ("Not now" is remembered for that team).
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { UserCheck, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useMyTeam } from '@/contexts/MyTeamContext';
@@ -19,6 +19,30 @@ export function FollowButton({ team }: { team: Team }) {
   const { loaded, followed, setFollowed, hasDeclinedFavorite, declineFavorite } = useMyTeam();
   const { isFavorite, addToFavorites } = useFavorites();
   const [askFavorite, setAskFavorite] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  // Escape or a click outside closes the prompt. Listening on document, not the
+  // wrapper: Safari doesn't focus a clicked button, so key events may not reach it.
+  useEffect(() => {
+    if (!askFavorite) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closePrompt(); };
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setAskFavorite(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onDown);
+    };
+  }, [askFavorite]);
+
+  /** Close and put focus back on Follow, so keyboard users don't land at the top of the page. */
+  function closePrompt() {
+    setAskFavorite(false);
+    buttonRef.current?.focus();
+  }
 
   const program = team.matchType;
   if (!loaded || !isProgram(program)) return null;   // only VRC and VEX IQ are followed
@@ -43,8 +67,9 @@ export function FollowButton({ team }: { team: Team }) {
   };
 
   return (
-    <div className="relative" onKeyDown={(e) => { if (e.key === 'Escape') setAskFavorite(false); }}>
+    <div ref={wrapRef} className="relative">
       <Button
+        ref={buttonRef}
         variant="outline"
         onClick={onClick}
         aria-label={label}
@@ -58,7 +83,8 @@ export function FollowButton({ team }: { team: Team }) {
       </Button>
 
       <div aria-live="polite">
-        {askFavorite && (
+        {/* Hidden again if the team gets favorited (heart) or unfollowed (other tab). */}
+        {askFavorite && following && !isFavorite(team.teamNumber, program) && (
           <div className="absolute right-0 top-full z-20 mt-2 w-64 rounded-md border border-gray-200 bg-white p-3 text-sm shadow-lg">
             <p className="text-gray-800">
               Following {number}. Add it to your favorites too?
@@ -66,13 +92,13 @@ export function FollowButton({ team }: { team: Team }) {
             <div className="mt-3 flex justify-end gap-2">
               <Button size="sm" variant="outline" onClick={() => {
                 declineFavorite(number, program);
-                setAskFavorite(false);
+                closePrompt();
               }}>
                 Not now
               </Button>
               <Button size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700" onClick={() => {
                 addToFavorites(team);
-                setAskFavorite(false);
+                closePrompt();
               }}>
                 Add
               </Button>

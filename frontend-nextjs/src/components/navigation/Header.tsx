@@ -85,15 +85,15 @@ export function Header() {
     const t = followed(p);
     return t ? [{ program: p, number: t.number }] : [];
   });
-  const myTeamLinks = followedTeams.map(({ program, number }) => ({
-    link: {
+  // Never "current": the team page has its own top bar, not this Header.
+  const myTeamItems = followedTeams.map(({ program, number }) => {
+    const link: NavLink = {
       icon: UserCheck,
       label: `My team: ${number}${followedTeams.length > 1 ? ` (${program === 'VEXIQ' ? 'VEX IQ' : 'VRC'})` : ''}`,
       path: `/team/${encodeURIComponent(number)}?matchType=${program}`,
-    },
-    current: pathname === `/team/${number}`,
-  }));
-  const myTeamItems = myTeamLinks.map(({ link, current }) => <MenuLink key={link.path} link={link} current={current} />);
+    };
+    return <MenuLink key={link.path} link={link} current={false} />;
+  });
   const teamsActive = teamLinks.some(l => isActive(l.path));
   const teamsCount = favorites.length + compareList.length;
 
@@ -227,6 +227,7 @@ export function Header() {
                     My Teams
                   </DropdownMenu.Label>
                   {myTeamItems}
+                  {myTeamItems.length > 0 && <DropdownMenu.Separator className={menuSeparator} />}
                   {teamLinks.map(menuLink)}
                   {clearItem}
                   <DropdownMenu.Separator className={menuSeparator} />

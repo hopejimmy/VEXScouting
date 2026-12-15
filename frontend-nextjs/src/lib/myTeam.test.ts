@@ -38,7 +38,8 @@ test('no change returns the same store (nothing to save)', () => {
   assert.equal(follow(e, 'VRC', B, 100), e);
   const d = declineFavorite(s, '1234A', 'VRC');
   assert.equal(declineFavorite(d, '1234a', 'VRC'), d);
-  assert.equal(follow(emptyStore(), 'VRC', null).default.VRC, undefined);
+  const z = emptyStore();
+  assert.equal(follow(z, 'VRC', null), z);
 });
 
 test('a pick at an event applies there and becomes the default for the next event', () => {

@@ -39,7 +39,7 @@ export interface MyTeamStore {
 export const emptyStore = (): MyTeamStore => ({ version: 1, default: {}, byEvent: {}, declinedFavorite: [] });
 
 export const isProgram = (p: unknown): p is MyTeamProgram => p === 'VRC' || p === 'VEXIQ';
-/** Same key as favorites: the same number can be a different team in another program. */
+/** Number + program (the same number can be a different team in another program). Upper-cased, unlike FavoritesContext's key; the two are never compared. */
 export const favKey = (number: string, program: string) => `${number.toUpperCase()}::${program}`;
 
 const TEAM_NUMBER = /^[0-9A-Z]{1,8}$/;
