@@ -17,6 +17,25 @@ const MAX_ERRORS = 5;
 // How long a season's completeness is reused before it is checked again.
 const COVERAGE_TTL_MS = 60 * 1000;
 
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * How old an event's synced team list may be before the API is asked instead:
+ * about twice the interval eventSync refreshes it at (RULES there), so a
+ * stalled sync never leaves a page with an old list. Phases as in
+ * reData.eventPhase (live from a day before the start until 3 days after the end).
+ */
+export function teamsMaxAgeMs({ start_at: startAt, end_at: endAt }, t) {
+  const start = startAt ? new Date(startAt).getTime() : 0;
+  const end = endAt ? new Date(endAt).getTime() : start;
+  if (t > end + 3 * DAY_MS) return Infinity;                       // finished: teams don't change
+  if (t >= start - DAY_MS) return end - start > 3 * DAY_MS ? 2 * DAY_MS : 2 * HOUR_MS;  // live (leagues: daily sync)
+  if (start - t <= 7 * DAY_MS) return 2 * HOUR_MS;                 // starts within 7 days: hourly sync
+  if (start - t <= 30 * DAY_MS) return 2 * DAY_MS;                 // within 30 days: daily
+  return 14 * DAY_MS;                                              // later: weekly
+}
+
 const SLIM_AWARD = (r) => ({
   id: r.award_id, title: r.title, qualifications: r.qualifications || [], order: r.award_order,
   event: { id: r.event_id, name: r.event_name },
@@ -90,5 +109,29 @@ export function createMirror({ pool, enabled = () => process.env.EVENT_SYNC_READ
     return rows[0]?.body ?? null;
   }
 
-  return { seasonCoverage, teamByNumber, teamEvents, teamSeasonAwards, event };
+  /**
+   * Teams of an event ({ id, number, team_name, organization, grade }, like
+   * reData.eventTeams) and when they were synced, or null if the event's teams
+   * were never synced or the copy is older than teamsMaxAgeMs.
+   */
+  async function eventTeams(eventId) {
+    if (!enabled()) return null;
+    const id = Number(eventId);
+    if (!Number.isInteger(id)) return null;
+    const { rows } = await pool.query(
+      'SELECT start_at, end_at, teams_synced_at, final_at FROM re_events WHERE id = $1', [id]);
+    const e = rows[0];
+    if (!e?.teams_synced_at) return null;
+    const syncedAt = new Date(e.teams_synced_at);
+    if (!e.final_at && now() - syncedAt.getTime() > teamsMaxAgeMs(e, now())) return null;
+    const { rows: teams } = await pool.query(`
+      SELECT team_id, team_number, team_name, organization, grade FROM re_event_teams
+       WHERE event_id = $1 ORDER BY team_id`, [id]);
+    return {
+      teams: teams.map(r => ({ id: r.team_id, number: r.team_number, team_name: r.team_name, organization: r.organization, grade: r.grade })),
+      syncedAt: syncedAt.toISOString(),
+    };
+  }
+
+  return { seasonCoverage, teamByNumber, teamEvents, teamSeasonAwards, event, eventTeams };
 }
