@@ -28,15 +28,45 @@ const EVENT_TTL = ttlByPhase(FOREVER, HOUR, HOUR);
 const RESULTS_TTL = ttlByPhase(FOREVER, MINUTE, 10 * MINUTE);   // matches, rankings
 const EVENT_TEAMS_TTL = ttlByPhase(FOREVER, 5 * MINUTE, 30 * MINUTE);
 
-function slimEvent(e) {
+/** { lat, lon } when the API gives real coordinates, else null. */
+function coordinates(c) {
+  const lat = Number(c?.lat);
+  const lon = Number(c?.lon);
+  if (c?.lat == null || c?.lon == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180 || (lat === 0 && lon === 0)) return null;
+  return { lat, lon };
+}
+
+/**
+ * Session dates of an event longer than 3 days (a league), from the keys of
+ * `locations`, when it lists at least two. Multi-day tournaments list only
+ * their start date there, so with fewer than two the event counts as running
+ * every day from start to end.
+ */
+export function sessionDates(e) {
+  const start = Date.parse(e?.start);
+  const end = Date.parse(e?.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end - start <= 3 * DAY) return null;
+  const dates = [...new Set(Object.keys(e.locations || {}).map(k => k.slice(0, 10)))]
+    .filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  return dates.length >= 2 ? dates : null;
+}
+
+export function slimEvent(e) {
   if (!e) return null;
+  const coords = e.location ? coordinates(e.location.coordinates) : null;
+  const sessions = sessionDates(e);
   return {
     id: e.id, sku: e.sku, name: e.name, start: e.start, end: e.end,
     season: e.season ? { id: e.season.id, name: e.season.name } : null,
     program: e.program ? { id: e.program.id, code: e.program.code } : null,
-    location: e.location ? { venue: e.location.venue, city: e.location.city, region: e.location.region, country: e.location.country } : {},
+    location: e.location ? {
+      venue: e.location.venue, city: e.location.city, region: e.location.region, country: e.location.country,
+      ...(coords && { coordinates: coords }),
+    } : {},
     divisions: (e.divisions || []).map(d => ({ id: d.id, name: d.name })),
     level: e.level, event_type: e.event_type,
+    ...(sessions && { sessions }),
   };
 }
 
