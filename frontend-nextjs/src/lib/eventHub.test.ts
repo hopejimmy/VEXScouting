@@ -103,10 +103,13 @@ test('legacyHubHref: old event links land on the same view in the hub', () => {
     highlightTeam: '93601v', returnUrl: '/team/93601V?matchType=VRC',
   }), '/matches/64533?tab=teams&team=93601V&division=2&returnUrl=%2Fteam%2F93601V%3FmatchType%3DVRC');
   assert.equal(legacyHubHref('rankings', '64960', { matchType: 'VRC' }), '/matches/64960?tab=teams');
-  assert.equal(legacyHubHref('scout', '64960', { matchType: 'VRC', season: '204', eventName: 'Y' }), '/matches/64960?tab=scouting');
-  assert.equal(legacyHubHref('team', '64533', { divisionId: '1', divisionName: 'Anthropic', start: 'x' }, '1831p'),
-    '/matches/64533?tab=team&team=1831P&division=1');
-  assert.equal(legacyHubHref('team', '64533', {}, '1831%50'), '/matches/64533?tab=team&team=1831P', 'an encoded segment is decoded');
+  assert.equal(legacyHubHref('scout', '64960', { matchType: 'VRC', season: '204', eventName: 'Y' }), '/matches/64960?tab=scouting&returnUrl=%2Fscout',
+    'no way back in the old link: the scouted events list');
+  assert.equal(legacyHubHref('team', '64533', { divisionId: '1', divisionName: 'Anthropic', start: 'x', matchType: 'VRC', season: '204' }, '1831p'),
+    '/matches/64533?tab=team&team=1831P&division=1&returnUrl=%2Fteam%2F1831P%3FmatchType%3DVRC%26season%3D204', 'back to the team page');
+  assert.equal(legacyHubHref('team', '64533', { matchType: 'X', season: 'y' }, '1831%50'), '/matches/64533?tab=team&team=1831P&returnUrl=%2Fteam%2F1831P',
+    'an encoded segment is decoded; bad program and season left out of the way back');
+  assert.equal(legacyHubHref('team', '64533', { returnUrl: '/compare' }, '1831P'), '/matches/64533?tab=team&team=1831P&returnUrl=%2Fcompare');
   assert.equal(legacyHubHref('team', '64533', {}, '1831 P!'), '/matches/64533?tab=team', 'a bad team number is dropped');
   assert.equal(legacyHubHref('rankings', '64533', { returnUrl: 'https://evil.com', divisionId: 'abc', highlightTeam: ['1831P', 'x'] }),
     '/matches/64533?tab=teams&team=1831P', 'unsafe way back and bad division dropped; first of repeated params');

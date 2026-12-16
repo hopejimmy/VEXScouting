@@ -160,6 +160,20 @@ export function legacyHubHref(kind: 'rankings' | 'scout' | 'team', eventId: stri
     tab: kind === 'rankings' ? 'teams' : kind === 'scout' ? 'scouting' : 'team',
     team: TEAM_NUMBER.test(team) ? team : null,
     division: ID.test(division) ? Number(division) : null,
-    returnUrl: safeReturnUrl(first(q.returnUrl)),
+    returnUrl: safeReturnUrl(first(q.returnUrl)) ?? legacyBack(kind, team, q),
   });
+}
+
+// Where the old page's Back went when the link carried no returnUrl: the
+// scouted events list, or the team's page (same program and season)
+function legacyBack(kind: 'rankings' | 'scout' | 'team', team: string, q: Query): string | null {
+  if (kind === 'scout') return '/scout';
+  if (kind !== 'team' || !TEAM_NUMBER.test(team)) return null;
+  const matchType = first(q.matchType);
+  const season = first(q.season) ?? '';
+  const sp = new URLSearchParams({
+    ...(matchType === 'VRC' || matchType === 'VEXIQ' ? { matchType } : {}),
+    ...(ID.test(season) ? { season } : {}),
+  }).toString();
+  return `/team/${team}${sp ? `?${sp}` : ''}`;
 }

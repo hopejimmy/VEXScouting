@@ -302,6 +302,7 @@ export default function TeamDetailPage() {
               currentSeasonId={selectedSeasonId}
               matchType={team.matchType}
               seasonLabel={seasonLabel}
+              returnUrl={searchParams.get('returnUrl')}
             />
 
             {/* Team Information */}

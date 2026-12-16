@@ -74,7 +74,7 @@ export default function ScoutPage() {
           <Card className="p-8 text-center">
             <p className="font-medium text-gray-900">No scouting notes yet</p>
             <p className="mt-2 text-sm text-gray-600">
-              Open an event&apos;s rankings (from a team page, click an event) and press <b>Scout this event</b>.
+              Open an event (from Matches or a team page) and its <b>Scouting</b> tab.
               Rate teams, tag their strengths and weaknesses, and for VRC build your pick list for alliance selection.
             </p>
             <p className="mt-2 text-sm text-gray-600">Got a file from a teammate? Press <b>Import</b>.</p>

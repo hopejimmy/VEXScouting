@@ -9,7 +9,7 @@ import { EventsSkeleton } from './EventsSkeleton';
 import { EventsError } from './EventsError';
 import { AwardsBadge } from './AwardsBadge';
 import { useMultipleTeamAwards } from '@/hooks/useAwards';
-import { hubHref } from '@/lib/eventHub';
+import { hubHref, safeReturnUrl } from '@/lib/eventHub';
 
 interface EventsSectionProps {
   teamNumber: string;
@@ -20,6 +20,8 @@ interface EventsSectionProps {
   currentSeasonId: string | null;
   matchType?: string;
   seasonLabel?: string;
+  // The team page's own way back (kept through a visit to an event)
+  returnUrl?: string | null;
 }
 
 export function EventsSection({
@@ -30,6 +32,7 @@ export function EventsSection({
   currentSeasonId,
   matchType = 'VRC',
   seasonLabel,
+  returnUrl,
 }: EventsSectionProps) {
   // Fetch awards for all events
   // CRITICAL: Pass matchType to prevent race condition and ensure correct program filtering
@@ -42,8 +45,14 @@ export function EventsSection({
   );
 
   // An event opens the event hub on this team (its matches once the event has
-  // started; the event's teams before), with a way back to this page
-  const back = `/team/${encodeURIComponent(teamNumber)}?${new URLSearchParams({ matchType, ...(currentSeasonId ? { season: currentSeasonId } : {}) })}`;
+  // started; the event's teams before), with a way back to this page (and
+  // from there, back where this page was opened from). Event pages cover VRC
+  // and VEX IQ only, so VEXU events are not linked.
+  const linkable = matchType === 'VRC' || matchType === 'VEXIQ';
+  const backTo = (own: string | null) => `/team/${encodeURIComponent(teamNumber)}?${new URLSearchParams({
+    matchType, ...(currentSeasonId ? { season: currentSeasonId } : {}), ...(own ? { returnUrl: own } : {}),
+  })}`;
+  const back = safeReturnUrl(backTo(safeReturnUrl(returnUrl))) ?? backTo(null);
   const eventHref = (event: TeamEvent) => hubHref(event.id, { team: teamNumber, returnUrl: back });
 
   if (isLoading) {
@@ -82,15 +91,19 @@ export function EventsSection({
             return (
               <Card
                 key={event.id}
-                className="relative hover:shadow-lg transition-shadow cursor-pointer hover:border-blue-300"
+                className={linkable ? 'relative hover:shadow-lg transition-shadow hover:border-blue-300' : undefined}
               >
                 <CardHeader>
                   <CardTitle className="flex justify-between items-start">
                     {/* Stretched link: the whole card opens the event */}
-                    <Link href={eventHref(event)}
-                      className="after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-blue-500">
-                      {event.name}
-                    </Link>
+                    {linkable ? (
+                      <Link href={eventHref(event)}
+                        className="after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-blue-500">
+                        {event.name}
+                      </Link>
+                    ) : (
+                      <span>{event.name}</span>
+                    )}
                     <div className="flex items-center gap-2">
                       <Badge variant={event.upcoming ? "default" : "secondary"}>
                         {event.upcoming ? "Upcoming" : "Past"}
@@ -100,6 +113,7 @@ export function EventsSection({
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-3">
+                    {!linkable && <p className="text-xs text-gray-500">Event pages cover VRC and VEX IQ events.</p>}
                     <div className="flex items-center text-gray-600">
                       <Calendar className="w-4 h-4 mr-2" />
                       <span>
@@ -124,7 +138,8 @@ export function EventsSection({
                             <Skeleton className="h-6 w-20" />
                           </div>
                         ) : eventAwards.length > 0 ? (
-                          <div>
+                          // Above the card's link, so award names show on hover
+                          <div className="relative z-10 w-fit">
                             <p className="text-sm font-medium text-gray-700 mb-1">Awards:</p>
                             <AwardsBadge awards={eventAwards} maxDisplay={3} />
                           </div>
