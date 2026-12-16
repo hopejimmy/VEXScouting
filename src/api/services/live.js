@@ -615,7 +615,7 @@ export function createLive({
       if (!st.built || st.nextAt === Infinity || t - st.requestedAt > WATCH_WINDOW) continue;
       const { etag, gzip } = st.built;
       if (st.savedEtag === etag) {
-        touched.push(key);
+        touched.push([key, st.checkedAt]);   // when RobotEvents last confirmed it
         continue;
       }
       rows.push({
@@ -770,7 +770,10 @@ export function createLiveStore(pool) {
         body JSONB NOT NULL,
         saved_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
     },
-    /** rows: [{ key, body }] to write; touched: keys whose copy didn't change (new time only). */
+    /**
+     * rows: [{ key, body }] to write; touched: [key, checkedAt] of copies that
+     * didn't change (new time, and when RobotEvents last confirmed them).
+     */
     async save(rows, touched = []) {
       if (rows.length) {
         await pool.query(
@@ -780,7 +783,14 @@ export function createLiveStore(pool) {
           [JSON.stringify(rows)]);
       }
       if (touched.length) {
-        await pool.query('UPDATE re_live_copies SET saved_at = now() WHERE key = ANY($1::text[])', [touched]);
+        await pool.query(
+          `UPDATE re_live_copies c
+              SET saved_at = now(),
+                  body = CASE WHEN t.checked_at IS NULL THEN c.body
+                              ELSE jsonb_set(c.body, '{checkedAt}', to_jsonb(t.checked_at)) END
+             FROM unnest($1::text[], $2::bigint[]) AS t(key, checked_at)
+            WHERE c.key = t.key`,
+          [touched.map(([k]) => k), touched.map(([, at]) => at ?? null)]);
       }
       await pool.query('DELETE FROM re_live_copies WHERE saved_at < now() - $1::interval', [SAVED_KEEP]);
     },

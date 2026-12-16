@@ -491,7 +491,10 @@ function memStore() {
     async save(list, touched = []) {
       this.saves++;
       for (const r of JSON.parse(JSON.stringify(list))) rows.set(r.key, r.body);
-      this.touched.push(...touched);
+      for (const [key, checkedAt] of touched) {
+        this.touched.push(key);
+        if (rows.has(key) && checkedAt != null) rows.get(key).checkedAt = checkedAt;
+      }
     },
     async load() {
       if (this.hold) await this.hold;
@@ -525,6 +528,7 @@ test('saved copies: watched live divisions saved every 5 min; a new run serves t
   await settle();
   assert.equal(live.stats().saved, 1, 'unchanged: not written again');
   assert.deepEqual(store.touched, ['100:1'], 'but its time is updated (still recent)');
+  assert.equal(store.rows.get('100:1').checkedAt, clock.t - 5 * MIN + 0, 'with when RobotEvents last confirmed it');
 
   // A new run (deploy): loads the copy and serves it without a first copy
   const next = setup({ store, t: clock.t + MIN });
@@ -719,10 +723,16 @@ test('saved copies in Postgres: written, re-stamped, loaded again when recent; o
     assert.deepEqual((await pool.query('SELECT key FROM re_live_copies ORDER BY key')).rows.map(r => r.key), ['100:1', '9:9'],
       'a day old: deleted');
     await pool.query(`UPDATE re_live_copies SET saved_at = now() - interval '20 minutes' WHERE key = '100:1'`);
+    live.tick();                                               // refreshed, nothing changed
+    await settle();
+    await new Promise(r => setTimeout(r, 20));
     assert.equal(await live.save(), 0, 'unchanged: not written');
-    const [{ age }] = (await pool.query(`SELECT extract(epoch FROM now() - saved_at) AS age FROM re_live_copies WHERE key = '100:1'`)).rows;
+    const [{ age, checked }] = (await pool.query(
+      `SELECT extract(epoch FROM now() - saved_at) AS age, body->>'checkedAt' AS checked FROM re_live_copies WHERE key = '100:1'`)).rows;
     assert.ok(Number(age) < 60, 're-stamped');
-    fake.matches = [match(1, 30, 20, { started: iso(T10 + 4 * MIN) })];
+    assert.equal(Number(checked), clock.t, 'checkedAt updated with it');
+    clock.t += MIN;                                            // due again
+    fake.matches =[match(1, 30, 20, { started: iso(T10 + 4 * MIN) })];
     live.tick();
     await settle();
     await new Promise(r => setTimeout(r, 20));

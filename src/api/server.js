@@ -647,14 +647,19 @@ async function initializeDatabase() {
     await re.ensureSchema();
     // Live results' copies, saved while watched; the ones saved before this
     // deploy are loaded before requests are taken (waiting at most 5 s)
-    const liveStore = createLiveStore(pool);
-    await liveStore.ensureSchema();
-    live.attachStore(liveStore);
-    if (process.env.LIVE_API !== 'off') {
-      const restoring = live.restore().then(
-        n => console.log(`[live] loaded ${n} saved division copies`),
-        err => console.warn(`[live] loading saved copies failed: ${err.message}`));
-      await Promise.race([restoring, new Promise(r => setTimeout(r, 5000).unref())]);
+    // (a failure here only means live results start empty, unsaved)
+    try {
+      const liveStore = createLiveStore(pool);
+      await liveStore.ensureSchema();
+      live.attachStore(liveStore);
+      if (process.env.LIVE_API !== 'off') {
+        const restoring = live.restore().then(
+          n => console.log(`[live] loaded ${n} saved division copies`),
+          err => console.warn(`[live] loading saved copies failed: ${err.message}`));
+        await Promise.race([restoring, new Promise(r => setTimeout(r, 5000).unref())]);
+      }
+    } catch (err) {
+      console.warn(`[live] saved copies unavailable: ${err.message}`);
     }
 
     // Mirror of current-season events (services/eventSync.js)
