@@ -1,8 +1,8 @@
 'use client';
 
 // Scouting one event: every registered team with my rating, tags and notes;
-// for VRC a pick list for alliance selection. Used by /scout/[eventId] and the
-// event hub's Scouting tab; takes the event from props instead of the URL.
+// for VRC a pick list for alliance selection. The event hub's Scouting tab
+// (/scout/[eventId] redirects there); takes the event from props.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';

@@ -63,7 +63,7 @@ const guide: Guide = {
         img('team', 1920, 525, 'Team 95014X page header with rank, favorite and compare buttons, and skills scores'),
         img('team-events', 1920, 900, 'Season events for team 95014X with dates, locations and awards'),
       ],
-      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 5).</>,
+      tip: <>Click an event to open its page on this team: its matches once the event has started, the teams registered for it before (step 5).</>,
     },
     {
       id: 'matches',
@@ -111,7 +111,7 @@ const guide: Guide = {
         img('matches', 1920, 1230, 'Match list for team 95014X: each teamwork match shows You and Partner with world rank, best driver skill and the match score',
           { caption: 'Practice, teamwork and finals matches, each with your partner’s level.' }),
       ],
-      tip: <>Click <b>View Event Rankings</b> on the event page to see every team at the event ranked by skills.</>,
+      tip: <>The <b>Teams</b> tab on the event page ranks every team at the event by skills.</>,
     },
     {
       id: 'scout',
@@ -120,7 +120,7 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Click an upcoming event on a team page. You get every registered team ranked by this season&apos;s world skills, with your team
+            Open an upcoming event (from a team page or <b>Matches</b>) and its <b>Teams</b> tab. You get every registered team ranked by this season&apos;s world skills, with your team
             highlighted, so you know where you stand and who the top teams are weeks before the event.
           </p>
           <ul className="list-disc space-y-1 pl-6">
@@ -144,7 +144,7 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            In VEX IQ you can&apos;t choose your partners, but you can be ready for them. Press <b>Scout this event</b> on the event rankings page
+            In VEX IQ you can&apos;t choose your partners, but you can be ready for them. Open the <b>Scouting</b> tab on the event page
             (or open <b>My Teams → Scouting</b>) to keep notes on every team at the event, including those without a skills score yet:
           </p>
           <ul className="list-disc space-y-1 pl-6">

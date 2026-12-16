@@ -1,9 +1,8 @@
 'use client';
 
 // One team's matches at an event (Predict Matches for VRC, partner skills for
-// VEX IQ), refreshed every minute while the event runs. Used by
-// /team/[teamNumber]/event/[eventId] and the event hub's My team tab; takes the
-// event from props instead of the URL.
+// VEX IQ), refreshed every minute while the event runs. The event hub's My team
+// tab (/team/[teamNumber]/event/[eventId] redirects there); takes the event from props.
 
 import { useState, useEffect, useMemo, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';

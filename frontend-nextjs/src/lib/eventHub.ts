@@ -138,3 +138,42 @@ export function rankingToTeam(r: EventRanking, matchType: string): Team {
     matchType,
   };
 }
+
+type Query = Record<string, string | string[] | undefined>;
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? null;
+/** A route segment may arrive still percent-encoded */
+const decodeSafe = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+
+/**
+ * Where an old event link goes in the hub (bookmarks, shared links, the guide):
+ * - /event-rankings/[id]?highlightTeam=&divisionId=&returnUrl=  → Teams tab
+ * - /scout/[id]?returnUrl=                                        → Scouting tab
+ * - /team/[n]/event/[id]?divisionId=                              → My team tab, team n
+ * The event's name, program, season and dates are no longer needed in the URL.
+ * A malformed event ID goes to the Matches list.
+ */
+export function legacyHubHref(kind: 'rankings' | 'scout' | 'team', eventId: string, q: Query, teamNumber?: string): string {
+  if (!ID.test(eventId)) return '/matches';
+  const division = first(q.divisionId) ?? '';
+  const team = decodeSafe((kind === 'team' ? teamNumber : kind === 'rankings' ? first(q.highlightTeam) : null) ?? '').trim().toUpperCase();
+  return hubHref(eventId, {
+    tab: kind === 'rankings' ? 'teams' : kind === 'scout' ? 'scouting' : 'team',
+    team: TEAM_NUMBER.test(team) ? team : null,
+    division: ID.test(division) ? Number(division) : null,
+    returnUrl: safeReturnUrl(first(q.returnUrl)) ?? legacyBack(kind, team, q),
+  });
+}
+
+// Where the old page's Back went when the link carried no returnUrl: the
+// scouted events list, or the team's page (same program and season)
+function legacyBack(kind: 'rankings' | 'scout' | 'team', team: string, q: Query): string | null {
+  if (kind === 'scout') return '/scout';
+  if (kind !== 'team' || !TEAM_NUMBER.test(team)) return null;
+  const matchType = first(q.matchType);
+  const season = first(q.season) ?? '';
+  const sp = new URLSearchParams({
+    ...(matchType === 'VRC' || matchType === 'VEXIQ' ? { matchType } : {}),
+    ...(ID.test(season) ? { season } : {}),
+  }).toString();
+  return `/team/${team}${sp ? `?${sp}` : ''}`;
+}

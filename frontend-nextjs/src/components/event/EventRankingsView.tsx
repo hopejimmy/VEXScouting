@@ -1,8 +1,8 @@
 'use client';
 
 // An event's teams ranked by strength (VRC) or world skills, with grade filter,
-// stats, CSV export and a link to scouting. Used by /event-rankings/[eventId]
-// and the event hub's Teams tab; takes the event from props instead of the URL.
+// stats, CSV export and a link to scouting. The event hub's Teams tab
+// (/event-rankings/[eventId] redirects there); takes the event from props.
 
 import { useState } from 'react';
 import { Trophy, TrendingUp, Users, Download, Tag, ClipboardList } from 'lucide-react';
