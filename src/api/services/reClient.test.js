@@ -151,11 +151,25 @@ test('live division results: fetched fresh at live priority and stored where the
   assert.equal((await data.liveDivisionMatches(ev, 1))[0].alliances[0].score, 12, 'never from the cache');
   const before = api.calls.length;
   assert.equal((await data.divisionMatches(7, 1))[0].alliances[0].score, 12, 'the page gets the live copy');
+  assert.deepEqual(api.calls.slice(before), ['/events/7'], 'only the event details were asked for the matches page');
   await data.liveDivisionRankings(ev, 1);
+  const afterLive = api.calls.length;
   assert.equal((await data.divisionRankings(7, 1))[0].team.name, '1A');
-  assert.deepEqual(api.calls.slice(before).filter(p => !p.startsWith('/events/7/divisions/1/rankings')), ['/events/7'],
-    'only the event details were asked; matches and rankings came from the live copies');
+  assert.deepEqual(api.calls.slice(afterLive), [], 'the rankings page read the live copy');
+  assert.equal(api.calls.filter(p => p.startsWith('/events/7/divisions/1/rankings')).length, 1, 'rankings asked once, by the live path');
   assert.equal(re.stats().liveCalls, 3);
+});
+
+test('a hung live call is aborted after liveTimeoutMs (504); page calls are not', async () => {
+  let aborted = 0;
+  const fetchImpl = (url, init) => new Promise((resolve, reject) => {
+    if (!init.signal) return resolve(new Response('{"data":[]}', { status: 200, headers: { 'content-type': 'application/json' } }));
+    init.signal.addEventListener('abort', () => { aborted++; reject(init.signal.reason); });
+  });
+  const re = client(fetchImpl, { liveTimeoutMs: 30 });
+  await assert.rejects(re.list('/events/1/divisions/1/matches', { priority: 'live' }), (err) => err instanceof ReError && err.status === 504);
+  assert.equal(aborted, 1);
+  assert.deepEqual(await re.list('/events/1/divisions/1/rankings'), [], 'a page call has no timeout signal');
 });
 
 test('when the API is over quota, the last known answer is served', async () => {

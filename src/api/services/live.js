@@ -25,7 +25,15 @@
 //   - the live path has its own call budget (LIVE_RE_BUDGET per minute,
 //     default 50) on top of the client's quota queue, where it waits behind
 //     the pages' calls: with more hot divisions than the budget allows, the
-//     hot interval stretches, and a refresh without budget waits its turn.
+//     hot interval stretches, and a refresh without budget waits its turn
+//     (all timer refreshes go through the 5 s tick, hottest first);
+//   - first copies (a division nobody watched yet) take a separate, smaller
+//     allowance (a third of the budget, never in debt) and at most
+//     CLIENT_FIRST_MAX per client in 5 min, so new divisions can't starve the
+//     watched ones; a finished event's results are read through the pages'
+//     cache, outside the budget;
+//   - a refresh that takes over a minute (a hung call, or the quota queue
+//     full of page calls) is given up, so the division isn't stuck.
 // Fresh matches and rankings are also stored under the keys the team matches
 // and rankings pages read (reData.liveDivision*), so those pages get them too.
 // The backend runs one replica, so in-memory state is enough.
@@ -43,16 +51,22 @@ const FORGET_AFTER = 30 * MINUTE;          // a division nobody asked for
 const EVENT_TTL = 5 * MINUTE;              // event details (divisions, dates)
 const MIN_POLL_GAP = 10 * 1000;            // nextUpdateAt is never closer than this
 const CALLS_PER_REFRESH = 1.2;             // matches, plus rankings now and then
+const STUCK_AFTER = MINUTE;                // a refresh running this long is given up
+const CLIENT_WINDOW = 5 * MINUTE;          // first copies per client are counted over this
+const CLIENT_FIRST_MAX = 60;
+const MAX_CLIENTS = 20000;
 const PAGE_SIZE = 250;
 const PRACTICE = 1;
 const QUALIFICATION = 2;
 const TIER_ORDER = { hot: 0, warm: 1, cold: 2, done: 3 };
 
 export class LiveError extends Error {
-  constructor(message, status) {
+  /** retryAfter: seconds, for the Retry-After header of a 503 or 429. */
+  constructor(message, status, retryAfter = status === 503 ? 5 : null) {
     super(message);
     this.name = 'LiveError';
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -85,13 +99,18 @@ export function isEventDay(ev, t) {
   return !!first && day >= first && day <= last;
 }
 
-/** Changes when a qualification match is scored or its score corrected. */
-export function qualFingerprint(matches) {
+/** Changes when any match is scored or its score corrected (not on schedule changes). */
+export function resultsKey(matches) {
   return matches
-    .filter(m => m.round === QUALIFICATION && isScoredMatch(m))
+    .filter(isScoredMatch)
     .map(m => `${m.id}:${(m.alliances || []).map(a => a.score).join('-')}`)
     .sort()
     .join('|');
+}
+
+/** Changes when a qualification match is scored or its score corrected. */
+export function qualFingerprint(matches) {
+  return resultsKey(matches.filter(m => m.round === QUALIFICATION));
 }
 
 /**
@@ -147,33 +166,66 @@ export function createLive({
   loadEvent = (id) => data.event(id),
   now = Date.now,
   budgetPerMin = Number(process.env.LIVE_RE_BUDGET) || 50,
-  maxDivisions = 500,
+  maxDivisions = 1000,
   maxEvents = 2000,
   tickMs = 5000,
   firstWaitMs = 8000,
+  clientFirstMax = CLIENT_FIRST_MAX,
   log = console,
 } = {}) {
   const divisions = new Map();   // `${eventId}:${divisionId}` -> state; insertion order = last asked
   const events = new Map();      // eventId -> { ev, at } | { pending }
-  const counts = { requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0 };
+  const clients = new Map();     // client (IP) -> { n, since }: first copies started
+  const counts = {
+    requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0,
+    stuck: 0, clientLimited: 0, full: 0,
+  };
   const callTimes = [];
   let timer = null;
 
-  // ---- budget: a token bucket of live VEX calls ----
+  // ---- budget: token buckets of live VEX calls ----
+  // Every call spends from the main bucket (it may go into debt for a first
+  // copy's rankings or extra pages); a first copy also needs a token from its
+  // own smaller bucket, which never goes into debt, so new divisions get at
+  // most a third of the budget and the watched ones keep the rest.
   const cap = Math.max(1, budgetPerMin / 6);
+  const firstPerMin = budgetPerMin / 3;
+  const firstCap = Math.max(1, budgetPerMin / 2);
   let tokens = cap;
+  let firstTokens = firstCap;
   let lastRefill = now();
   function refill() {
     const t = now();
-    tokens = Math.min(cap, tokens + ((t - lastRefill) / MINUTE) * budgetPerMin);
+    const minutes = (t - lastRefill) / MINUTE;
+    tokens = Math.min(cap, tokens + minutes * budgetPerMin);
+    firstTokens = Math.min(firstCap, firstTokens + minutes * firstPerMin);
     lastRefill = t;
+  }
+  function trimCalls(t) {
+    while (callTimes.length && t - callTimes[0] > MINUTE) callTimes.shift();
   }
   function spend(n) {
     tokens -= n;
     const t = now();
     for (let i = 0; i < n; i++) callTimes.push(t);
+    trimCalls(t);
   }
   const pages = (items) => Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+
+  // ---- first copies per client ----
+  function clientFull(client, t) {
+    const c = clients.get(client);
+    return !!c && t - c.since < CLIENT_WINDOW && c.n >= clientFirstMax;
+  }
+  function noteClient(client, t) {
+    const c = clients.get(client);
+    if (c && t - c.since < CLIENT_WINDOW) c.n++;
+    else {
+      clients.delete(client);
+      clients.set(client, { n: 1, since: t });
+      if (clients.size > MAX_CLIENTS) clients.delete(clients.keys().next().value);
+    }
+  }
 
   // ---- event details, kept 5 min (also "no such event") ----
   async function event(eventId) {
@@ -211,9 +263,9 @@ export function createLive({
 
   /** Builds the response once per change; returns whether it changed. */
   function build(st, t) {
-    const dataKey = sha1(JSON.stringify([st.matches, st.rankings]));
-    if (st.dataKey && dataKey !== st.dataKey) st.changedAt = t;
-    st.dataKey = dataKey;
+    const key = resultsKey(st.matches);
+    if (st.resultsKey !== undefined && key !== st.resultsKey) st.changedAt = t;
+    st.resultsKey = key;
     st.tier = classify(st.ev, st.matches, { now: t, changedAt: st.changedAt });
     const json = JSON.stringify({
       eventId: st.ev.id,
@@ -235,113 +287,165 @@ export function createLive({
     throw err;
   };
 
+  /** A refresh failed (or was given up): back off 1, 2, 4, then every 5 min; the old copy stays served. */
+  function failed(st, err) {
+    counts.refreshErrors++;
+    st.failures = (st.failures || 0) + 1;
+    st.nextAt = now() + Math.min(TTL.warm, MINUTE * 2 ** (st.failures - 1));
+    if (st.failures === 1) log.warn?.(`[live] event ${st.ev.id} division ${st.divisionId} refresh failed: ${err.message}`);
+  }
+
+  /** Gives up a refresh that has run too long; its late result is ignored. */
+  function unstick(st, t) {
+    if (!st.refreshing || t - st.refreshStartedAt < STUCK_AFTER) return false;
+    st.gen++;
+    st.refreshing = null;
+    counts.stuck++;
+    failed(st, new Error(`no answer after ${Math.round((t - st.refreshStartedAt) / 1000)}s`));
+    return true;
+  }
+
   /**
    * One refresh of a division (shared by everyone asking meanwhile).
-   * waiting: a viewer waits for it (no data yet), so it may run without
-   * budget, unless the live path is already a minute's budget behind.
+   * first: a viewer waits for it (no data yet); it takes the first-copy
+   * allowance (and the client's), and is refused (503) without one. A timer
+   * refresh without budget is deferred (resolves without refreshing).
    */
-  function refresh(st, { waiting = false } = {}) {
+  function refresh(st, { first = false, client = null } = {}) {
+    const t = now();
+    unstick(st, t);
     if (st.refreshing) return st.refreshing;
-    refill();
-    if (waiting ? tokens < -budgetPerMin : tokens < 1) {
-      if (waiting) {
-        counts.busy++;
-        return Promise.reject(new LiveError('Live results are busy, please try again in a moment', 503));
-      }
-      counts.deferred++;
-      return Promise.resolve();
+    const ev = st.ev;
+    const finished = eventPhase(ev, t) === 'finished';
+    if (first && client != null && clientFull(client, t)) {
+      counts.clientLimited++;
+      const c = clients.get(client);
+      const wait = Math.max(5, Math.ceil((c.since + CLIENT_WINDOW - t) / 1000));
+      return Promise.reject(new LiveError('Too many new divisions opened at once, please try again in a minute', 429, wait));
     }
+    if (!finished) {
+      refill();
+      if (first ? firstTokens < 1 : tokens < 1) {
+        if (first) {
+          counts.busy++;
+          return Promise.reject(new LiveError('Live results are busy, please try again in a moment', 503));
+        }
+        if (!st.deferred) counts.deferred++;   // once per wait, not once per tick
+        st.deferred = true;
+        return Promise.resolve();
+      }
+      if (first) firstTokens -= 1;
+      spend(1);
+    }
+    st.deferred = false;
+    if (first && client != null) noteClient(client, t);
     counts.refreshes++;
-    spend(1);
+    const gen = ++st.gen;
+    st.refreshStartedAt = t;
+    // Calls only the live budget pays for: a finished event's reads come from the pages' cache
+    const charge = (n) => { if (!finished && n > 0) spend(n); };
     st.refreshing = (async () => {
-      const t = now();
-      const ev = st.ev;
-      const finished = eventPhase(ev, t) === 'finished';
       const read = (kind) => (finished
         // A finished event's results are final: read through the pages' cache (kept for good)
         ? (kind === 'matches' ? data.divisionMatches(ev.id, st.divisionId) : data.divisionRankings(ev.id, st.divisionId))
         : (kind === 'matches' ? data.liveDivisionMatches(ev, st.divisionId) : data.liveDivisionRankings(ev, st.divisionId))
       ).catch(notFoundEmpty);
-      const applyRankings = (rankings, fp) => {
-        if (pages(rankings) > 1) spend(pages(rankings) - 1);
-        st.recheck = st.rankFp !== undefined && fp !== st.rankFp;   // once more after a change
-        st.rankFp = fp;
-        st.rankings = rankings;
-        st.rankingsAt = t;
-      };
       try {
         const matches = await read('matches');
-        if (pages(matches) > 1) spend(pages(matches) - 1);
+        if (gen !== st.gen) return;            // given up meanwhile
+        charge(pages(matches) - 1);
         const fp = qualFingerprint(matches);
         const tier = classify(ev, matches, { now: t, changedAt: st.changedAt });
+        let rankings = st.rankings;
         if (rankingsDue(st, fp, t, tier)) {
           refill();
-          if (tokens < 1 && st.rankings != null && !finished) {
-            st.recheck = true;               // no budget now: next time
+          if (!finished && tokens < 1 && st.rankings != null) {
+            st.recheck = true;                 // no budget now: next time
           } else {
-            spend(1);
-            applyRankings(await read('rankings'), fp);
+            charge(1);
+            rankings = await read('rankings');
+            if (gen !== st.gen) return;
+            charge(pages(rankings) - 1);
+            st.recheck = st.rankFp !== undefined && fp !== st.rankFp;   // once more after a change
+            st.rankFp = fp;
+            st.rankingsAt = t;
           }
         } else if (!fp) {
-          st.rankings = [];
+          rankings = [];
           st.rankFp = fp;
         }
+        st.rankings = rankings;
         st.matches = matches;
         st.checkedAt = t;
         if (st.failures) log.warn?.(`[live] event ${ev.id} division ${st.divisionId} refreshed again after ${st.failures} failure(s)`);
         st.failures = 0;
         build(st, t);
-        st.matches = null;                   // in the built response; the next refresh brings new ones
+        st.matches = null;                     // in the built response; the next refresh brings new ones
         st.nextAt = finished ? Infinity : t + ttlFor(st.tier);
       } catch (err) {
-        counts.refreshErrors++;
-        st.failures = (st.failures || 0) + 1;
-        // Back off: 1, 2, 4, then every 5 min; the old copy stays served
-        st.nextAt = now() + Math.min(TTL.warm, MINUTE * 2 ** (st.failures - 1));
-        if (st.failures === 1) log.warn?.(`[live] event ${ev.id} division ${st.divisionId} refresh failed: ${err.message}`);
+        if (gen !== st.gen) return;
+        failed(st, err);
         if (!st.built) throw err;
       } finally {
-        st.refreshing = null;
+        if (gen === st.gen) st.refreshing = null;
       }
     })();
     return st.refreshing;
   }
 
-  function forgetOldest() {
-    for (const [key, st] of divisions) {
-      if (divisions.size <= maxDivisions) return;
-      if (!st.refreshing) divisions.delete(key);
+  /**
+   * Room for one more division: forgets the longest-unwatched ones first.
+   * Watched divisions are never dropped for a new one; with every slot
+   * watched, the new division is refused.
+   */
+  function makeRoom() {
+    if (divisions.size < maxDivisions) return true;
+    const t = now();
+    for (const [key, st] of divisions) {   // oldest asked first
+      unstick(st, t);
+      if (t - st.requestedAt > WATCH_WINDOW && !st.refreshing) {
+        divisions.delete(key);
+        if (divisions.size < maxDivisions) return true;
+      }
     }
+    return false;
   }
 
   /**
    * The current response for a division: { gzip, json (unzipped when read),
    * etag, checkedAt, nextUpdateAt (ms or null when final), maxAge (s) }. Waits only when the
-   * division has no data yet. Throws LiveError (404, 503) or the API error.
+   * division has no data yet; a due division is refreshed by the next tick.
+   * client: who asks (IP), for the first-copy limit.
+   * Throws LiveError (404, 429, 503) or the API error.
    */
-  async function get(eventId, divisionId) {
+  async function get(eventId, divisionId, { client = null } = {}) {
     counts.requests++;
     const ev = await event(eventId);
     if (!(ev.divisions || []).some(d => d.id === divisionId)) throw new LiveError('Division not found', 404);
     const key = `${ev.id}:${divisionId}`;
     let st = divisions.get(key);
     if (st) divisions.delete(key);
-    else st = { divisionId, failures: 0, nextAt: 0 };
+    else {
+      if (!makeRoom()) {
+        counts.full++;
+        throw new LiveError('Live results are busy, please try again in a moment', 503, 30);
+      }
+      st = { divisionId, failures: 0, nextAt: 0, gen: 0 };
+    }
     divisions.set(key, st);
-    forgetOldest();
     st.ev = ev;
     st.requestedAt = now();
-    if (!st.built) await firstCopy(st);
-    else if (st.nextAt <= now()) refresh(st).catch(() => {});
+    if (!st.built) await firstCopy(st, client);
     return response(st);
   }
 
   /** Waits for a division's first copy, at most firstWaitMs (the fetch goes on). */
-  async function firstCopy(st) {
+  async function firstCopy(st, client) {
+    unstick(st, now());
     if (st.failures && st.nextAt > now() && !st.refreshing) {
       throw new LiveError('Live results are not available right now, please try again shortly', 503);
     }
-    const work = refresh(st, { waiting: true });
+    const work = refresh(st, { first: true, client });
     work.catch(() => {});
     let timer;
     const waited = new Promise((resolve) => { timer = setTimeout(resolve, firstWaitMs, 'timeout'); });
@@ -381,6 +485,7 @@ export function createLive({
     const t = now();
     const due = [];
     for (const [key, st] of divisions) {
+      unstick(st, t);
       if (t - st.requestedAt > FORGET_AFTER) {
         if (!st.refreshing) divisions.delete(key);
         continue;
@@ -388,20 +493,14 @@ export function createLive({
       if (t - st.requestedAt <= WATCH_WINDOW && st.built && !st.refreshing && st.nextAt <= t) due.push(st);
     }
     for (const [id, e] of events) if (!e.pending && t - e.at > EVENT_TTL) events.delete(id);
+    for (const [client, c] of clients) if (t - c.since >= CLIENT_WINDOW) clients.delete(client);
     due.sort((a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.nextAt - b.nextAt);
-    for (let i = 0; i < due.length; i++) {
-      refill();
-      if (tokens < 1) {
-        counts.deferred += due.length - i;
-        break;
-      }
-      refresh(due[i]).catch(() => {});
-    }
+    for (const st of due) refresh(st).catch(() => {});
   }
 
   function stats() {
     const t = now();
-    while (callTimes.length && t - callTimes[0] > MINUTE) callTimes.shift();
+    trimCalls(t);
     const byTier = { hot: 0, warm: 0, cold: 0, done: 0 };
     let watched = 0;
     for (const st of divisions.values()) {
@@ -419,6 +518,7 @@ export function createLive({
       budgetPerMin,
       hotTtlMs: hotTtl(byTier.hot, budgetPerMin),
       events: events.size,
+      clients: clients.size,
     };
   }
 

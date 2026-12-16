@@ -1763,31 +1763,35 @@ const live = createLive({
 });
 
 app.get('/api/events/:eventId/live', async (req, res) => {
-  if (process.env.LIVE_API === 'off') return res.status(503).json({ error: 'Live results are turned off' });
+  if (process.env.LIVE_API === 'off') {
+    res.set({ 'Retry-After': '300', 'Access-Control-Expose-Headers': 'Retry-After' });
+    return res.status(503).json({ error: 'Live results are turned off' });
+  }
   const { eventId } = req.params;
   const division = String(req.query.division ?? '');
   if (!/^\d{1,9}$/.test(eventId) || !/^\d{1,6}$/.test(division)) {
     return res.status(400).json({ error: 'Invalid event or division ID' });
   }
   try {
-    const out = await live.get(Number(eventId), Number(division));
+    const out = await live.get(Number(eventId), Number(division), { client: req.ip });
     res.set({
       ETag: out.etag,
       'Cache-Control': `public, max-age=${out.maxAge}`,
-      Vary: 'Accept-Encoding',
       'X-Checked-At': new Date(out.checkedAt).toISOString(),
       ...(out.nextUpdateAt != null && { 'X-Next-Update-At': new Date(out.nextUpdateAt).toISOString() }),
       'Access-Control-Expose-Headers': 'ETag, X-Checked-At, X-Next-Update-At',
     });
+    res.vary('Accept-Encoding');   // added to the Vary: Origin set by cors
     if (live.notModified(req.get('If-None-Match'), out.etag)) return res.status(304).end();
     res.type('application/json');
-    if (/\bgzip\b/.test(req.get('Accept-Encoding') || '')) {
+    if (req.acceptsEncodings('gzip')) {   // honours gzip;q=0
       res.set('Content-Encoding', 'gzip');
       return res.send(out.gzip);
     }
     res.send(out.json);
   } catch (error) {
-    if (error.status === 503) res.set('Retry-After', '5');
+    const retryAfter = error instanceof LiveError ? error.retryAfter : error.status === 503 ? 5 : null;
+    if (retryAfter) res.set({ 'Retry-After': String(retryAfter), 'Access-Control-Expose-Headers': 'Retry-After' });
     if (error instanceof LiveError) return res.status(error.status).json({ error: error.message });
     sendVexError(res, error, 'Error fetching live results');
   }

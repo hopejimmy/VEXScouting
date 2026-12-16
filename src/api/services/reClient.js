@@ -41,6 +41,9 @@ export function createReClient({
   // Shortest pause after a 429: the API sometimes says "Retry-After: 0", and
   // retrying at once only earns another 429 (and a log line each time).
   minPauseMs = 5000,
+  // A live call (response and body) that takes longer is aborted, so a hung
+  // connection can't freeze a live division (ReError 504).
+  liveTimeoutMs = 20000,
   memMax = 2000,
   now = Date.now,
 } = {}) {
@@ -116,10 +119,12 @@ export function createReClient({
       stats.calls++;
       if (priority === 'background') stats.backgroundCalls++;
       if (priority === 'live') stats.liveCalls++;
+      const signal = priority === 'live' && liveTimeoutMs ? AbortSignal.timeout(liveTimeoutMs) : init.signal;
       const res = await fetchImpl(url, {
         ...init,
+        signal,
         headers: { Authorization: `Bearer ${token()}`, Accept: 'application/json', ...(init.headers || {}) },
-      });
+      }).catch(timedOut(url));
       if (res.status !== 429) return res;
       stats.rateLimited++;
       const header = parseInt(res.headers.get('retry-after'), 10);
@@ -138,7 +143,17 @@ export function createReClient({
     if (!res.ok) {
       throw new ReError(`VEX API ${res.status} for ${path}`, res.status === 429 ? 503 : res.status);
     }
-    return readRobotEventsJson(res, path);
+    return readRobotEventsJson(res, path).catch(timedOut(path));
+  }
+
+  /** Turns an aborted (timed-out) live call into ReError 504; other errors pass. */
+  function timedOut(what) {
+    return (err) => {
+      if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+        throw new ReError(`VEX API took over ${Math.round(liveTimeoutMs / 1000)}s for ${what}`, 504);
+      }
+      throw err;
+    };
   }
 
   /** All items of a paginated endpoint, concatenated. */
