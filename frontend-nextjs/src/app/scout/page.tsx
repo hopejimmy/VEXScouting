@@ -12,9 +12,10 @@ import { Card } from '@/components/ui/card';
 import { useScouting } from '@/contexts/ScoutingContext';
 import { eventList, describeImport, ImportError, IMPORT_MAX_BYTES, type EventScouting } from '@/lib/scouting';
 import { downloadFile } from '@/lib/download';
+import { hubHref } from '@/lib/eventHub';
 
-const scoutHref = (e: EventScouting) =>
-  `/scout/${e.eventId}?${new URLSearchParams({ matchType: e.matchType, ...(e.season ? { season: e.season } : {}) })}`;
+// The event hub's Scouting tab, with a way back to this list
+const scoutHref = (e: EventScouting) => hubHref(e.eventId, { tab: 'scouting', returnUrl: '/scout' });
 
 export default function ScoutPage() {
   const scouting = useScouting();

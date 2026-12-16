@@ -81,11 +81,14 @@ function EventHub() {
   return <Hub ev={ev} params={params} back={back} />;
 }
 
+/** Back to where the hub was opened from: the Matches list, a team page, the scouted events, ... */
 function BackLink({ returnUrl }: { returnUrl: string | null }) {
-  const toList = !returnUrl || returnUrl.startsWith('/matches');
+  const path = (returnUrl ?? '/matches').split('?')[0];
+  const team = /^\/team\/([0-9A-Za-z]{1,8})$/.exec(path)?.[1];
+  const label = path === '/matches' ? 'Matches' : path === '/scout' ? 'Scouted events' : team ? `Team ${team.toUpperCase()}` : 'Back';
   return (
     <Link href={returnUrl ?? '/matches'} className="mb-4 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
-      <ArrowLeft className="h-4 w-4" aria-hidden="true" />{toList ? 'Matches' : 'Back'}
+      <ArrowLeft className="h-4 w-4" aria-hidden="true" />{label}
     </Link>
   );
 }

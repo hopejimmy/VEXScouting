@@ -63,7 +63,7 @@ const guide: Guide = {
         img('team', 1920, 525, 'Team 2429A page header with rank, favorite and compare buttons, and skills scores'),
         img('team-events', 1920, 900, 'Season events for team 2429A with dates, locations and awards'),
       ],
-      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 6).</>,
+      tip: <>Click an event to open its page on this team: its matches once the event has started, the teams registered for it before (step 6).</>,
     },
     {
       id: 'matches',
@@ -156,7 +156,7 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Click an upcoming event on a team page (or <b>View Event Rankings</b> on an event page). You get every registered team ranked by its
+            Open an upcoming event (from a team page or <b>Matches</b>) and its <b>Teams</b> tab. You get every registered team ranked by its
             <b> strength score</b> from this season&apos;s matches, with your team highlighted, so you know who the strongest teams are weeks before match day.
           </p>
           <ul className="list-disc space-y-1 pl-6">
@@ -182,7 +182,7 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Numbers only tell part of the story. Press <b>Scout this event</b> on the event rankings page (or open <b>My Teams → Scouting</b>) to
+            Numbers only tell part of the story. Open the <b>Scouting</b> tab on the event page (or <b>My Teams → Scouting</b>) to
             keep your own notes on every team at the event while you watch their matches:
           </p>
           <ul className="list-disc space-y-1 pl-6">
