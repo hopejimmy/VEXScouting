@@ -21,7 +21,7 @@ function TeamName({ name, sitting, marks }: { name: string; sitting?: boolean; m
   return (
     <span className={`inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1 ${me ? 'bg-indigo-100 font-bold text-indigo-800' : ''} ${sitting ? 'line-through opacity-60' : ''}`}
       title={sitting ? `${name} sits out` : undefined} data-team={n}>
-      {fav && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-label="favorite" />}
+      {fav && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
       {name}
     </span>
   );
@@ -56,7 +56,7 @@ export function MatchRow({ match, program, marks, onField = false, compact = fal
     <div className="flex items-center gap-2 py-2 text-sm sm:gap-3" data-match={matchLabel(match)}>
       <div className={`shrink-0 ${compact ? 'w-16' : 'w-16 sm:w-36'}`}>
         <div className="flex items-center gap-1 font-semibold text-gray-900">
-          {onField && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-green-500" aria-label="on the field" />}
+          {onField && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-green-500" role="img" aria-label="on the field" />}
           {matchLabel(match)}
         </div>
         <div className="truncate text-xs text-gray-500" title={match.field ?? undefined}>

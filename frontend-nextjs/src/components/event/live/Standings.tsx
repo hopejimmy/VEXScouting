@@ -12,8 +12,8 @@ import type { TeamMarks } from './MatchRow';
 function Move({ move }: { move: number }) {
   if (!move) return null;
   return move > 0
-    ? <span className="text-xs font-semibold text-green-600" aria-label={`up ${move}`}>▲{move}</span>
-    : <span className="text-xs font-semibold text-red-600" aria-label={`down ${-move}`}>▼{-move}</span>;
+    ? <span className="text-xs font-semibold text-green-600" role="img" aria-label={`up ${move}`}>▲{move}</span>
+    : <span className="text-xs font-semibold text-red-600" role="img" aria-label={`down ${-move}`}>▼{-move}</span>;
 }
 
 const th = 'px-2 py-2 text-left text-xs font-medium uppercase tracking-wide text-gray-500';
@@ -55,7 +55,7 @@ export function Standings({ rows, program, marks }: { rows: StandingRow[]; progr
                 </td>
                 <td className={`${td} whitespace-nowrap ${me ? 'font-bold text-indigo-800' : 'text-gray-900'}`}>
                   <span className="inline-flex items-center gap-0.5">
-                    {marks.favorites.has(r.number) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-label="favorite" />}
+                    {marks.favorites.has(r.number) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
                     {r.team.name}
                   </span>
                 </td>

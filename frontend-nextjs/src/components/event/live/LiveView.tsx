@@ -12,10 +12,10 @@ import { ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useLiveDivision, type LiveResult } from '@/hooks/useLiveDivision';
+import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
   ROUND, byOrder, clock, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
-  matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks,
+  localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
 import { MatchRow, type TeamMarks } from './MatchRow';
@@ -92,13 +92,13 @@ export function LiveView({ eventId, program, division, divisionPending = false, 
     const err = q.error;
     if (!err) return <LiveSkeleton />;
     if (err.status === 404) return <Empty>RobotEvents has no results for {division.name} of this event.</Empty>;
-    const retrying = err.status === 503 || err.status === 429 || err.status === 0;
+    const retrying = willRetry(err);
     return (
       <Card className={`py-0 ${retrying ? 'border-amber-200 bg-amber-50' : 'border-red-200 bg-red-50'}`}>
         <CardContent className="p-6 text-center">
           <p className={retrying ? 'text-amber-900' : 'text-red-900'}>{err.message}</p>
           {retrying
-            ? <p className="mt-1 inline-flex items-center gap-2 text-sm text-amber-800"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Trying again {err.retryAfter != null ? `in ${err.retryAfter} s` : 'shortly'}…</p>
+            ? <p className="mt-1 inline-flex items-center gap-2 text-sm text-amber-800"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Trying again shortly…</p>
             : <Button variant="outline" className="mt-3 bg-white" onClick={() => q.refetch()} disabled={q.isFetching}>Try again</Button>}
         </CardContent>
       </Card>
@@ -117,7 +117,7 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   myTeams: readonly string[];
   refetch: () => void;
   fetching: boolean;
-  refused: { message: string } | null;
+  refused: Error | null;
 }) {
   const { data } = result;
   const now = useNow(10_000);
@@ -126,8 +126,10 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   const moves = useRankMoves(`${data.eventId}:${data.divisionId}`, data);
   const rows = useMemo(() => standings(data.rankings, data.matches, moves), [data, moves]);
   const progress = qualProgress(data.matches);
-  const quiet = polls(data.tier) ? quietFor(data.matches, now) : null;
+  const onEventDay = data.tier === 'hot' || data.tier === 'warm';
+  const quiet = onEventDay ? quietFor(data.matches, now) : null;
   const finished = data.tier === 'done';
+  const stopped = !polls(data.tier) || (!!refused && !willRetry(refused));   // no more polling: offer Refresh
 
   // The segment follows the stage; a choice sticks until the stage changes
   const [choice, setChoice] = useState<{ segment: Segment; stage: Stage } | null>(null);
@@ -148,12 +150,12 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
                 </span>
               )}
             </>
-          ) : stage === 'none' ? 'Match schedule not out yet' : null}
+          ) : !data.matches.length ? 'Match schedule not out yet' : stage === 'none' ? 'Practice matches only so far' : null}
         </p>
         <p className="ml-auto inline-flex items-center gap-2 text-gray-500" data-testid="live-fresh">
           {fetching && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
           <span>Updated {ago(now - result.checkedAt)}</span>
-          {!polls(data.tier) && (
+          {stopped && (
             <Button variant="outline" size="sm" className="h-7 px-2" onClick={refetch} disabled={fetching} aria-label="Refresh results">
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
@@ -162,20 +164,22 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
       </div>
 
       {(quiet != null || refused) && (
-        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
-          {refused ? `${refused.message}. Showing the last results; trying again shortly.` : `No new results from RobotEvents for ${quiet} min.`}
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="live-note">
+          {refused
+            ? `${refused.message}. Showing the last results${willRetry(refused) ? '; trying again shortly' : ''}.`
+            : `No new results for ${quiet} min.`}
         </p>
       )}
       {stage === 'between' && !finished && (
-        <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900" role="status">
+        <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
           Qualifications done: {program === 'VRC' ? 'alliance selection next' : 'finals next'}.
         </p>
       )}
 
       {hasFinals && (
-        <div role="tablist" aria-label="Stage" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
+        <div role="group" aria-label="Stage" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
           {(['quals', 'finals'] as const).map(s => (
-            <button key={s} type="button" role="tab" aria-selected={segment === s}
+            <button key={s} type="button" aria-pressed={segment === s}
               onClick={() => setChoice({ segment: s, stage })}
               className={`rounded-md px-3 py-1.5 text-sm font-medium ${segment === s ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
               {s === 'quals' ? 'Qualifications' : program === 'VRC' ? 'Eliminations' : 'Finals'}
@@ -186,7 +190,7 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
 
       {segment === 'finals' ? (
         <FinalRounds matches={data.matches} program={program} marks={marks} />
-      ) : stage === 'none' ? (
+      ) : !data.matches.length ? (
         <Empty>The match schedule isn&apos;t out yet. It usually appears on the morning of the event{polls(data.tier) ? '; this page checks again on its own' : ''}.</Empty>
       ) : (
         <Qualifications data={data} program={program} marks={marks} myTeams={myTeams} rows={rows} now={now} finished={finished} />
@@ -224,9 +228,9 @@ function Qualifications({ data, program, marks, myTeams, rows, now, finished }: 
         </Card>
       )}
 
-      <div role="tablist" aria-label="View" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 lg:hidden">
+      <div role="group" aria-label="View" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5 lg:hidden">
         {(['matches', 'standings'] as const).map(p => (
-          <button key={p} type="button" role="tab" aria-selected={pane === p} onClick={() => setPane(p)}
+          <button key={p} type="button" aria-pressed={pane === p} onClick={() => setPane(p)}
             className={`rounded-md px-3 py-1.5 text-sm font-medium ${pane === p ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'}`}>
             {p === 'matches' ? 'Schedule' : 'Standings'}
           </button>
@@ -300,7 +304,7 @@ function Schedule({ matches, program, marks, myTeams }: {
   const [onlyMine, setOnlyMine] = useState(false);
   const [team, setTeam] = useState('');
   const [upcoming, setUpcoming] = useState(false);
-  const [practice, setPractice] = useState(false);
+  const [practice, setPractice] = useState(() => !matches.some(m => !isPractice(m)));   // practice only so far: shown
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const hasPractice = matches.some(isPractice);
   const query = team.trim().toUpperCase();
@@ -316,6 +320,7 @@ function Schedule({ matches, program, marks, myTeams }: {
     return true;
   }), [matches, practice, upcoming, onlyMine, query, mine]);
   const blocks = useMemo(() => timeBlocks(shown), [shown]);
+  const days = new Set(blocks.filter(b => b.start != null).map(b => localDay(b.start!)));
 
   const chip = (on: boolean) => `rounded-full border px-3 py-1 text-sm font-medium ${on
     ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-gray-300 bg-white text-gray-700 hover:border-gray-400'}`;
@@ -346,7 +351,9 @@ function Schedule({ matches, program, marks, myTeams }: {
                   aria-expanded={isOpen} onClick={() => setOpen(o => ({ ...o, [b.key]: !isOpen }))}>
                   {isOpen ? <ChevronDown className="h-4 w-4 text-gray-500" aria-hidden="true" /> : <ChevronRight className="h-4 w-4 text-gray-500" aria-hidden="true" />}
                   <span className="font-medium text-gray-900">
-                    {b.start != null ? `${clock(new Date(b.start).toISOString())} – ${clock(new Date(b.end ?? b.start).toISOString())}` : 'Time not set'}
+                    {b.start != null
+                      ? `${days.size > 1 ? `${weekday(b.start)} ` : ''}${clock(new Date(b.start).toISOString())} – ${clock(new Date(b.end ?? b.start).toISOString())}`
+                      : 'Time not set'}
                   </span>
                   <span className="ml-auto text-gray-500">
                     {b.played ? `${b.matches.length} played` : `${playedCount} / ${b.matches.length} played`}

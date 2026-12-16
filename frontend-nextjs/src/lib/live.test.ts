@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROUND, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
-  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollDelay, retryDelay, defaultSegment, winner,
+  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, defaultSegment, winner, localDay,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
 
@@ -157,18 +157,45 @@ test('quietFor: minutes without results while matches are due, else null', () =>
   assert.equal(quietFor([], now), null);
 });
 
-test('polls / pollDelay / retryDelay: poll hot and warm at the next update + 0–10 s; Retry-After', () => {
-  assert.deepEqual(['hot', 'warm', 'cold', 'done', undefined].map(t => polls(t as never)), [true, true, false, false, false]);
-  assert.equal(pollDelay(null, 0), null);
-  assert.equal(pollDelay(60_000, 0, 0), 60_000);
-  assert.equal(pollDelay(60_000, 0, 0.999), 69_990);
-  assert.equal(pollDelay(1_000, 0, 0), 10_000, 'never sooner than 10 s');
-  assert.equal(pollDelay(-5_000, 0, 0.5), 15_000, 'an update already due');
-  assert.equal(retryDelay(5, 0), 5_000);
-  assert.equal(retryDelay(300, 0.5), 301_500);
-  assert.equal(retryDelay(0, 0), 5_000, 'at least 5 s');
-  assert.equal(retryDelay(null, 0), 30_000);
-  assert.equal(retryDelay(NaN, 0), 30_000);
+test('polls / pollGap: poll until finished, when the server copy expires (max-age) + 0–10 s', () => {
+  assert.deepEqual(['hot', 'warm', 'cold', 'done', undefined].map(t => polls(t as never)), [true, true, true, false, false]);
+  assert.equal(pollGap(60, null, 0, 0), 60_000);
+  assert.equal(pollGap(60, null, 0, 0.999), 69_990);
+  assert.equal(pollGap(1, null, 0, 0), 10_000, 'never sooner than 10 s');
+  assert.equal(pollGap(1800, null, 0, 0), 1_800_000, 'cold: every 30 min');
+  // max-age is relative: the viewer's clock doesn't matter (X-Next-Update-At would be 3 min off here)
+  assert.equal(pollGap(60, 1_000_000, 1_180_000, 0), 60_000);
+  assert.equal(pollGap(null, 60_000, 0, 0), 60_000, 'without max-age: X-Next-Update-At');
+  assert.equal(pollGap(null, -5_000, 0, 0.5), 15_000, 'an update already due');
+  assert.equal(pollGap(null, null, 0), null);
+});
+
+test('retryable / retryDelay: retry offline, 429, 5xx with back-off; stop on 400 / 404', () => {
+  assert.deepEqual([0, 400, 404, 429, 500, 502, 503].map(retryable), [true, false, false, true, true, true, true]);
+  assert.equal(retryDelay(1, 5, 0), 5_000, 'Retry-After');
+  assert.equal(retryDelay(4, 300, 1500), 301_500);
+  assert.equal(retryDelay(1, 0, 0), 5_000, 'at least 5 s');
+  assert.deepEqual([1, 2, 3, 4, 5, 9].map(n => retryDelay(n, null, 0)), [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]);
+  assert.equal(retryDelay(1, NaN, 0), 30_000);
+  assert.equal(retryDelay(1, null, 123_456), 30_000 + 456, 'jitter from the seed, stable');
+});
+
+test('skipped: an unscored qualification with 3 later ones scored (a no-show 0-0) does not hold things up', () => {
+  const now = T0 + 60 * MIN;
+  const stuck = m(Q, 1, { at: 0 });
+  const later = [5, 10, 15].map((t, i) => m(Q, i + 2, { at: t, started: t, red: 5 }));
+  const ms = [stuck, ...later];
+  assert.deepEqual([...skipped(ms)], [stuck.id]);
+  assert.equal(stageOf(ms), 'between', 'qualifications done');
+  assert.equal(nowAndNext(ms, now).upNext.length, 0);
+  assert.equal(qualProgress(ms).next, null);
+  assert.equal(qualProgress(ms).played, 3, 'still counted as not played');
+  assert.equal(quietFor([...ms, m(Q, 9, { at: 70 })], T0 + 30 * MIN), null, 'not overdue');
+  assert.equal(skipped([stuck, ...later.slice(0, 2)]).size, 0, 'two later scored: maybe just late');
+});
+
+test('localDay: the viewer\'s date of a time', () => {
+  assert.match(localDay(T0), /^2026-12-1[89]$/);
 });
 
 test('defaultSegment: final rounds once they exist', () => {

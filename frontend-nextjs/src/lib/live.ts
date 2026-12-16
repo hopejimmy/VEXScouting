@@ -115,6 +115,22 @@ export function byOrder(a: LiveMatch, b: LiveMatch): number {
 /** When a match was played (started, else scheduled), for "just played". */
 const playedAt = (m: LiveMatch) => time(m.started) ?? time(m.scheduled) ?? 0;
 
+/**
+ * Qualifications left unscored while at least 3 later ones were scored: a
+ * no-show 0-0 that RobotEvents never marks scored. They don't hold up the
+ * stage, "up next" or the "no new results" note.
+ */
+export function skipped(matches: readonly LiveMatch[]): Set<number> {
+  const quals = matches.filter(isQualification).sort(byOrder);
+  const out = new Set<number>();
+  let laterScored = 0;
+  for (let i = quals.length - 1; i >= 0; i--) {
+    if (isScored(quals[i])) laterScored++;
+    else if (laterScored >= 3) out.add(quals[i].id);
+  }
+  return out;
+}
+
 export type Stage = 'none' | 'qualifications' | 'between' | 'finals' | 'done';
 
 /**
@@ -128,7 +144,8 @@ export function stageOf(matches: readonly LiveMatch[]): Stage {
   const real = matches.filter(m => !isPractice(m));
   if (!real.length) return 'none';
   const finals = real.filter(isFinalRound);
-  const qualsDone = real.filter(isQualification).every(isScored);
+  const skip = skipped(matches);
+  const qualsDone = real.filter(isQualification).every(m => isScored(m) || skip.has(m.id));
   if (finals.length && (qualsDone || finals.some(m => isScored(m) || !!m.started))) {
     return finals.every(isScored) ? 'done' : 'finals';
   }
@@ -141,7 +158,8 @@ export interface Progress { played: number; total: number; next: LiveMatch | nul
 export function qualProgress(matches: readonly LiveMatch[]): Progress {
   const quals = matches.filter(isQualification);
   const left = quals.filter(m => !isScored(m)).sort(byOrder);
-  return { played: quals.length - left.length, total: quals.length, next: left.find(m => !m.started) ?? null };
+  const skip = skipped(matches);
+  return { played: quals.length - left.length, total: quals.length, next: left.find(m => !m.started && !skip.has(m.id)) ?? null };
 }
 
 export interface NowNext { onField: LiveMatch[]; upNext: LiveMatch[]; justPlayed: LiveMatch[] }
@@ -158,7 +176,8 @@ export function nowAndNext(matches: readonly LiveMatch[], now: number, count = 3
     return s != null && s <= now && now - s < ON_FIELD_FOR;
   });
   // A match started long ago without a score (score late or lost) is neither on the field nor next
-  const upNext = unscored.filter(m => !m.started).slice(0, count);
+  const skip = skipped(matches);
+  const upNext = unscored.filter(m => !m.started && !skip.has(m.id)).slice(0, count);
   const justPlayed = real.filter(isScored).sort((a, b) => playedAt(b) - playedAt(a) || byOrder(b, a)).slice(0, count);
   return { onField, upNext, justPlayed };
 }
@@ -240,11 +259,13 @@ export function rankMoves(prev: ReadonlyMap<string, number> | null, rankings: re
 /**
  * Minutes without a new result while matches are due (a match scheduled
  * between 3 h and 15 min ago still unscored, and nothing scored in the last
- * 15 min), else null: "No new results from RobotEvents for N min".
+ * 15 min), else null: "No new results for N min" (RobotEvents late, or the
+ * event behind schedule).
  */
 export function quietFor(matches: readonly LiveMatch[], now: number): number | null {
   const real = matches.filter(m => !isPractice(m));
-  const due = real.filter(m => !isScored(m)).map(m => time(m.scheduled))
+  const skip = skipped(matches);
+  const due = real.filter(m => !isScored(m) && !skip.has(m.id)).map(m => time(m.scheduled))
     .filter((s): s is number => s != null && now - s > STALE_AFTER && now - s < OVERDUE_WITHIN);
   if (!due.length) return null;
   const last = Math.max(0, ...real.filter(isScored).map(playedAt));
@@ -254,28 +275,56 @@ export function quietFor(matches: readonly LiveMatch[], now: number): number | n
   return Math.floor((now - since) / MIN);
 }
 
-/** Whether the tab keeps polling this division: while it is hot or warm (event days). */
-export const polls = (tier: LiveTier | undefined) => tier === 'hot' || tier === 'warm';
+/**
+ * Whether the tab keeps polling this division: until its event is finished
+ * (hot every minute, warm every 5, cold every 30, as the server refreshes).
+ */
+export const polls = (tier: LiveTier | undefined) => tier === 'hot' || tier === 'warm' || tier === 'cold';
 
 /**
- * Milliseconds until the next poll: at the server's next update plus 0–10 s
- * (viewers spread out), never sooner than 10 s.
+ * Milliseconds until the next poll: when the server's copy expires (its
+ * Cache-Control max-age, relative, so a wrong clock on the viewer's computer
+ * doesn't matter), plus 0–10 s so viewers spread out, never sooner than 10 s.
+ * Without max-age: from X-Next-Update-At. Null: no next update.
  */
-export function pollDelay(nextUpdateAt: number | null, now: number, random: number = Math.random()): number | null {
-  if (nextUpdateAt == null) return null;
-  return Math.max(MIN_POLL, nextUpdateAt - now) + Math.floor(random * POLL_JITTER);
+export function pollGap(maxAgeSec: number | null, nextUpdateAt: number | null, now: number, random: number = Math.random()): number | null {
+  const base = maxAgeSec != null && Number.isFinite(maxAgeSec) ? maxAgeSec * 1000 : nextUpdateAt != null ? nextUpdateAt - now : null;
+  if (base == null) return null;
+  return Math.max(MIN_POLL, base) + Math.floor(random * POLL_JITTER);
 }
 
-/** Delay after a refused request: the server's Retry-After (s) plus up to 3 s, else 30 s. */
-export function retryDelay(retryAfter: number | null | undefined, random: number = Math.random()): number {
-  const base = retryAfter != null && Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : 30_000;
-  return Math.max(MIN_POLL / 2, base) + Math.floor(random * 3000);
+/** A failed request worth trying again: offline (0), too many requests, or a server error. Not 400 / 404. */
+export const retryable = (status: number) => status === 0 || status === 429 || status >= 500;
+
+const BACKOFF_MAX = 5 * MIN;
+
+/**
+ * Delay before trying again after `fails` failures in a row: the server's
+ * Retry-After (s) if given, else 30 s, 1, 2, 4, then every 5 min; at least 5 s,
+ * plus up to 3 s from `seed` (stable for one failure, so the time doesn't move).
+ */
+export function retryDelay(fails: number, retryAfter: number | null | undefined, seed = 0): number {
+  const base = retryAfter != null && Number.isFinite(retryAfter) && retryAfter >= 0
+    ? retryAfter * 1000
+    : Math.min(BACKOFF_MAX, 30_000 * 2 ** Math.max(0, fails - 1));
+  return Math.max(MIN_POLL / 2, base) + (Math.abs(Math.floor(seed)) % 3000);
 }
 
 export type Segment = 'quals' | 'finals';
 
 /** The segment the tab opens on: final rounds once they exist, else qualifications. */
 export const defaultSegment = (stage: Stage): Segment => (stage === 'finals' || stage === 'done' ? 'finals' : 'quals');
+
+/** "Sat" in the viewer's time zone, for blocks on different days. */
+export function weekday(t: number, locale?: string): string {
+  return new Date(t).toLocaleDateString(locale, { weekday: 'short' });
+}
+
+/** The viewer's local date of a time (YYYY-MM-DD). */
+export const localDay = (t: number) => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 /** "10:42" in the viewer's time zone. */
 export function clock(iso: string | null | undefined, locale?: string): string {
