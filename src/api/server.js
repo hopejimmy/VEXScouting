@@ -645,8 +645,17 @@ async function initializeDatabase() {
     // Cache of VEX API answers (services/reClient.js)
     re.attachPool(pool);
     await re.ensureSchema();
-    // Live results' copies are saved there too (loaded again after a deploy)
-    live.attachStore(createLiveStore(pool));
+    // Live results' copies, saved while watched; the ones saved before this
+    // deploy are loaded before requests are taken (waiting at most 5 s)
+    const liveStore = createLiveStore(pool);
+    await liveStore.ensureSchema();
+    live.attachStore(liveStore);
+    if (process.env.LIVE_API !== 'off') {
+      const restoring = live.restore().then(
+        n => console.log(`[live] loaded ${n} saved division copies`),
+        err => console.warn(`[live] loading saved copies failed: ${err.message}`));
+      await Promise.race([restoring, new Promise(r => setTimeout(r, 5000).unref())]);
+    }
 
     // Mirror of current-season events (services/eventSync.js)
     eventSync = createEventSync({
@@ -1193,14 +1202,8 @@ async function startServer() {
         console.log(`[event-sync] started: one round a minute, up to ${process.env.EVENT_SYNC_BUDGET || 60} background API calls each`);
       }
 
-      // Live results: load the copies saved before this deploy, then refresh
-      // watched divisions as they come due
-      if (process.env.LIVE_API !== 'off') {
-        live.restore()
-          .then(n => console.log(`[live] loaded ${n} saved division copies`))
-          .catch(err => console.warn(`[live] loading saved copies failed: ${err.message}`));
-        live.start();
-      }
+      // Live results: refresh watched divisions as they come due
+      if (process.env.LIVE_API !== 'off') live.start();
 
       // Drop VEX API cache entries that expired more than a week ago
       cron.schedule('30 4 * * *', async () => {

@@ -207,6 +207,15 @@ test('a live division the live results just refreshed is not fetched; its matche
   assert.deepEqual(r, { synced: true, scored_matches: 1 });
 });
 
+test('a live copy that cannot be read is fetched instead; the event syncs normally', { skip }, async () => {
+  const { sync } = await setup({ liveMatches: () => { throw new Error('bad gzip'); } });
+  const summary = await sync.tick();
+  assert.deepEqual([summary.errors, summary.liveReused], [0, 0]);
+  assert.ok(calls.includes('/events/1002/divisions/1/matches'));
+  const [r] = await rows('SELECT results_synced_at IS NOT NULL AS synced, last_error FROM re_events WHERE id = 1002');
+  assert.deepEqual(r, { synced: true, last_error: null });
+});
+
 test('later rounds: nothing is due right away; only what went stale is fetched again', { skip }, async () => {
   const { sync } = await setup();
   await sync.tick();

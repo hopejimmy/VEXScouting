@@ -39,10 +39,12 @@
 //   - finished events' divisions are kept apart, in a smaller cache that
 //     drops the least recently asked (they are never refreshed and are cheap
 //     to read again from the pages' cache), outside the first-copy allowance;
-//   - every 5 min the watched divisions' copies that changed are saved to
-//     Postgres (re_cache, keys live:event:division) and loaded again at
-//     startup, so a deploy during an event serves the last copies at once
-//     and refreshes them within the main budget instead of starting over;
+//   - every 5 min the watched divisions' copies are saved to Postgres
+//     (table re_live_copies; a copy that didn't change only gets its time
+//     updated), and at startup, before requests are taken, those saved in
+//     the last 30 min are loaded: a deploy during an event serves the last
+//     copies at once and refreshes them within the main budget instead of
+//     starting over with first copies;
 //   - the background sync reuses a division's matches when the live path
 //     asked RobotEvents for them in the last 5 min (recentMatches).
 // Fresh matches and rankings are also stored under the keys the team matches
@@ -69,8 +71,9 @@ const MAX_CLIENTS = 20000;
 const CLIENT_WATCH_MAX = 100;              // divisions one client may keep watched at once
 const MAX_WATCHERS = 5000;                 // clients whose watched divisions are tracked
 const FINISHED_MAX = 500;                  // finished-event divisions kept in memory
-const SAVE_EVERY = 5 * MINUTE;             // changed copies saved to Postgres this often
-const SAVE_KEEP = '6 hours';               // saved copies older than this are not loaded
+const SAVE_EVERY = 5 * MINUTE;             // watched copies saved to Postgres this often
+const RESTORE_WITHIN = '30 minutes';       // saved (or re-stamped) this recently to be loaded at startup
+const SAVED_KEEP = '1 day';                // older saved copies are deleted
 export const RECENT_FOR_SYNC = 5 * MINUTE; // the background sync reuses copies this fresh
 const PAGE_SIZE = 250;
 const PRACTICE = 1;
@@ -216,7 +219,8 @@ export function createLive({
   const watchers = new Map();    // client -> { at, keys: Map(division key -> last asked) }; order = last asked
   const counts = {
     requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0,
-    stuck: 0, clientLimited: 0, watchLimited: 0, full: 0, restored: 0, saved: 0, saveErrors: 0, syncReused: 0,
+    stuck: 0, clientLimited: 0, watchLimited: 0, full: 0, unavailable: 0, restored: 0, saved: 0, saveErrors: 0,
+    syncReused: 0,
   };
   const callTimes = [];
   let timer = null;
@@ -481,7 +485,9 @@ export function createLive({
   /** Room in the finished events' cache: drops the least recently asked (not while loading). */
   function trimFinished() {
     if (finished.size < maxFinished) return;
+    const t = now();
     for (const [key, st] of finished) {
+      unstick(st, t);                      // the tick never visits this map
       if (st.refreshing) continue;
       finished.delete(key);
       if (finished.size < maxFinished) return;
@@ -504,17 +510,18 @@ export function createLive({
     // A division seen while its event was live stays with the live ones until forgotten
     const map = divisions.has(key) || eventPhase(ev, t) !== 'finished' ? divisions : finished;
     const ck = clientKey(client);
-    if (map === divisions && ck != null) noteWatch(ck, key, t);
     let st = map.get(key);
-    if (st) map.delete(key);
-    else {
+    if (!st) {
       if (map === finished) trimFinished();
       else if (!makeRoom()) {
         counts.full++;
         throw new LiveError('Live results are busy, please try again in a moment', 503, 30);
       }
-      st = { divisionId, failures: 0, nextAt: 0, gen: 0 };
     }
+    // Counted only once the division can be served (a refused one isn't watched)
+    if (map === divisions && ck != null) noteWatch(ck, key, t);
+    if (st) map.delete(key);
+    else st = { divisionId, failures: 0, nextAt: 0, gen: 0 };
     map.set(key, st);
     st.ev = ev;
     st.requestedAt = t;
@@ -528,6 +535,7 @@ export function createLive({
   async function firstCopy(st, client) {
     unstick(st, now());
     if (st.failures && st.nextAt > now() && !st.refreshing) {
+      counts.unavailable++;
       throw new LiveError('Live results are not available right now, please try again shortly', 503);
     }
     const work = refresh(st, { first: true, client });
@@ -592,22 +600,37 @@ export function createLive({
   }
 
   // ---- saved copies (deploys during an event) ----
-  /** Saves the watched live divisions whose copy changed since their last save. */
+  /**
+   * Saves the watched live divisions: the copies that changed since their
+   * last save, and a new time for the others (so they still count as recent).
+   * Returns how many copies were written.
+   */
   async function save() {
     if (!store || saving) return 0;
     const t = now();
     const rows = [];
     const saved = [];
+    const touched = [];
     for (const [key, st] of divisions) {
-      if (!st.built || st.nextAt === Infinity || t - st.requestedAt > WATCH_WINDOW || st.savedEtag === st.built.etag) continue;
+      if (!st.built || st.nextAt === Infinity || t - st.requestedAt > WATCH_WINDOW) continue;
       const { etag, gzip } = st.built;
-      rows.push({ key: `live:${key}`, body: { v: 1, checkedAt: st.checkedAt, etag, gzip: gzip.toString('base64') } });
+      if (st.savedEtag === etag) {
+        touched.push(key);
+        continue;
+      }
+      rows.push({
+        key,
+        body: {
+          v: 1, checkedAt: st.checkedAt, etag, gzip: gzip.toString('base64'),
+          rankFp: st.rankFp ?? null, recheck: !!st.recheck,   // so a restart doesn't refetch rankings
+        },
+      });
       saved.push([st, etag]);
     }
-    if (!rows.length) return 0;
+    if (!rows.length && !touched.length) return 0;
     saving = true;
     try {
-      await store.save(rows);
+      await store.save(rows, touched);
       for (const [st, etag] of saved) st.savedEtag = etag;
       counts.saved += rows.length;
       return rows.length;
@@ -621,42 +644,52 @@ export function createLive({
   }
 
   /**
-   * Loads the copies saved by the last run (at startup). They are served at
-   * once when asked for, and refreshed by the next tick within the main
-   * budget (not as first copies). Returns how many were loaded.
+   * Loads the copies saved recently by the last run (at startup). They are
+   * served at once when asked for, and refreshed by the next tick within the
+   * main budget (not as first copies). A division asked for meanwhile that
+   * has no copy yet (its first copy refused or failed) takes the saved one.
+   * Returns how many were loaded.
    */
   async function restore() {
     if (!store) return 0;
     const rows = await store.load();
     const t = now();
     let n = 0;
-    for (const { key: rowKey, body } of rows) {
-      const m = /^live:(\d+):(\d+)$/.exec(rowKey);
+    for (const { key, body } of rows) {
+      const m = /^(\d+):(\d+)$/.exec(key);
       if (!m || body?.v !== 1 || !body.gzip || !body.etag) continue;
-      const key = `${m[1]}:${m[2]}`;
-      if (divisions.has(key) || divisions.size >= maxDivisions) continue;
+      const existing = divisions.get(key);
+      if (existing ? existing.built || existing.refreshing : divisions.size >= maxDivisions) continue;
       try {
         const gzip = Buffer.from(body.gzip, 'base64');
         const data = JSON.parse(gunzipSync(gzip).toString());
         const matches = data.matches || [];
-        divisions.set(key, {
-          divisionId: Number(m[2]), failures: 0, gen: 0,
+        const known = typeof body.rankFp === 'string';
+        const saved = {
+          failures: 0,
           nextAt: 0,                                   // refreshed as soon as someone watches it
-          requestedAt: t - WATCH_WINDOW - 1,           // not watched yet; forgotten if nobody asks
           checkedAt: body.checkedAt ?? null,
-          tier: data.tier,
+          tier: TIER_ORDER[data.tier] !== undefined ? data.tier : 'warm',
           changedAt: data.changedAt ? Date.parse(data.changedAt) : null,
           resultsKey: resultsKey(matches),
           rankings: data.rankings ?? [],
           rankingsAt: data.rankingsAt ? Date.parse(data.rankingsAt) : null,
-          rankFp: qualFingerprint(matches),
-          recheck: true,                               // rankings once more on the first refresh
+          rankFp: known ? body.rankFp : qualFingerprint(matches),
+          recheck: known ? !!body.recheck : true,     // unknown: rankings once more on the first refresh
           built: { gzip, etag: body.etag },
           savedEtag: body.etag,
-        });
+        };
+        if (existing) Object.assign(existing, saved);   // keeps its event, gen and last asked
+        else {
+          divisions.set(key, {
+            divisionId: Number(m[2]), gen: 0,
+            requestedAt: t - WATCH_WINDOW - 1,         // not watched yet; forgotten if nobody asks
+            ...saved,
+          });
+        }
         n++;
       } catch (err) {
-        log.warn?.(`[live] saved copy ${rowKey} unreadable: ${err.message}`);
+        log.warn?.(`[live] saved copy ${key} unreadable: ${err.message}`);
       }
     }
     counts.restored += n;
@@ -725,21 +758,35 @@ export function createLive({
 }
 
 /**
- * Saved live copies in the API cache table (re_cache), under live:event:division.
- * Rows expire after SAVE_KEEP; reClient's daily prune removes them a week later.
+ * Saved live copies (table re_live_copies, key "event:division"): written
+ * every 5 min while watched, loaded at startup when saved in the last 30 min,
+ * deleted after a day.
  */
 export function createLiveStore(pool) {
   return {
-    async save(rows) {
-      await pool.query(
-        `INSERT INTO re_cache (key, body, fetched_at, expires_at)
-         SELECT r->>'key', r->'body', now(), now() + $2::interval FROM jsonb_array_elements($1::jsonb) r
-         ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, fetched_at = now(), expires_at = EXCLUDED.expires_at`,
-        [JSON.stringify(rows), SAVE_KEEP]);
+    async ensureSchema() {
+      await pool.query(`CREATE TABLE IF NOT EXISTS re_live_copies (
+        key TEXT PRIMARY KEY,
+        body JSONB NOT NULL,
+        saved_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    },
+    /** rows: [{ key, body }] to write; touched: keys whose copy didn't change (new time only). */
+    async save(rows, touched = []) {
+      if (rows.length) {
+        await pool.query(
+          `INSERT INTO re_live_copies (key, body, saved_at)
+           SELECT r->>'key', r->'body', now() FROM jsonb_array_elements($1::jsonb) r
+           ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, saved_at = now()`,
+          [JSON.stringify(rows)]);
+      }
+      if (touched.length) {
+        await pool.query('UPDATE re_live_copies SET saved_at = now() WHERE key = ANY($1::text[])', [touched]);
+      }
+      await pool.query('DELETE FROM re_live_copies WHERE saved_at < now() - $1::interval', [SAVED_KEEP]);
     },
     async load() {
       const { rows } = await pool.query(
-        `SELECT key, body FROM re_cache WHERE key LIKE 'live:%' AND expires_at > now()`);
+        'SELECT key, body FROM re_live_copies WHERE saved_at > now() - $1::interval', [RESTORE_WITHIN]);
       return rows;
     },
   };

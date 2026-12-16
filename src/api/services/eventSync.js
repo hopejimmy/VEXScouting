@@ -31,7 +31,9 @@
 // A live event's division that the live results (live.js) asked RobotEvents
 // about in the last few minutes is not fetched again: `liveMatches(eventId,
 // divisionId)` gives its matches (or null), which count as the results sync of
-// that division (the live path already stored them for the pages).
+// that division (scored count, onResults). The live path already stored those
+// matches for the pages, and refreshes rankings itself when qualification
+// results change, so the division's rankings aren't fetched either.
 //
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state

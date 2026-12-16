@@ -480,21 +480,27 @@ test('per client: at most clientWatchMax divisions watched at once; free again o
   assert.equal(live.stats().watchers, 0, 'idle clients forgotten');
 });
 
-/** A store kept in memory, with JSON round trips like Postgres. */
+/** A store kept in memory, with JSON round trips like Postgres; load can be held back. */
 function memStore() {
   const rows = new Map();
   return {
     rows,
     saves: 0,
-    async save(list) {
+    touched: [],
+    hold: null,
+    async save(list, touched = []) {
       this.saves++;
       for (const r of JSON.parse(JSON.stringify(list))) rows.set(r.key, r.body);
+      this.touched.push(...touched);
     },
-    async load() { return [...rows].map(([key, body]) => ({ key, body: JSON.parse(JSON.stringify(body)) })); },
+    async load() {
+      if (this.hold) await this.hold;
+      return [...rows].map(([key, body]) => ({ key, body: JSON.parse(JSON.stringify(body)) }));
+    },
   };
 }
 
-test('saved copies: watched live divisions saved every 5 min when changed; a new run serves them at once', async () => {
+test('saved copies: watched live divisions saved every 5 min; a new run serves them at once', async () => {
   const store = memStore();
   const { fake, live, clock } = setup({ store });
   fake.data.event = async () => ({ ...EV, divisions: [1, 2, 3].map(id => ({ id })) });
@@ -511,14 +517,14 @@ test('saved copies: watched live divisions saved every 5 min when changed; a new
   await live.get(100, 1);
   live.tick();
   await settle();
-  assert.deepEqual([...store.rows.keys()], ['live:100:1'], 'only the watched division');
+  assert.deepEqual([...store.rows.keys()], ['100:1'], 'only the watched division');
   assert.equal(live.stats().saved, 1);
-  live.tick();
   clock.t += 5 * MIN;
   await live.get(100, 1);
   live.tick();
   await settle();
-  assert.equal(live.stats().saved, 1, 'unchanged: not saved again');
+  assert.equal(live.stats().saved, 1, 'unchanged: not written again');
+  assert.deepEqual(store.touched, ['100:1'], 'but its time is updated (still recent)');
 
   // A new run (deploy): loads the copy and serves it without a first copy
   const next = setup({ store, t: clock.t + MIN });
@@ -535,8 +541,69 @@ test('saved copies: watched live divisions saved every 5 min when changed; a new
   assert.equal(served.nextUpdateAt, next.clock.t + 10 * 1000, 'due: the client comes back soon');
   next.live.tick();
   await settle();
-  assert.deepEqual(next.fake.calls, ['m', 'r'], 'refreshed by the tick, rankings checked once more');
+  assert.deepEqual(next.fake.calls, ['m', 'r'], 'refreshed by the tick (rankings 11 min old while hot: due anyway)');
   assert.equal(next.live.stats().restored, 1);
+});
+
+test('saved copies: the rankings state is kept, so a restart costs no extra rankings call', async () => {
+  const store = memStore();
+  const { fake, live, clock } = setup({ store });
+  fake.matches = [match(1, 30, 20, { started: iso(T10 - 5 * MIN) }), match(2, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  fake.rankings = [{ rank: 1 }];
+  const first = await live.get(100, 1);
+  assert.equal(await live.save(), 1);
+  const next = setup({ store, t: clock.t + 2 * MIN });
+  next.fake.matches = fake.matches;
+  await next.live.restore();
+  await next.live.get(100, 1);
+  next.live.tick();
+  await settle();
+  assert.deepEqual(next.fake.calls, ['m'], 'matches only');
+  assert.equal((await next.live.get(100, 1)).etag, first.etag, 'nothing changed: same ETag');
+});
+
+test('saved copies: a division asked for before the load finished takes the saved copy', async () => {
+  const store = memStore();
+  const { fake, live } = setup({ store });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  await live.get(100, 1);
+  await live.save();
+  // New run with a first-copy allowance of 1, and the load held back
+  const next = setup({ store, budgetPerMin: 2 });
+  next.fake.data.event = fake.data.event;
+  let release;
+  store.hold = new Promise(r => { release = r; });
+  const loading = next.live.restore();
+  await next.live.get(100, 2);                                 // takes the only first copy
+  await assert.rejects(next.live.get(100, 1), (e) => e.status === 503 && /busy/.test(e.message));
+  release();
+  assert.equal(await loading, 1);
+  const served = await next.live.get(100, 1);
+  assert.equal(body(served).matches.length, 1, 'served from the saved copy');
+  assert.deepEqual(next.fake.divs, [2], 'no first copy for division 1');
+});
+
+test('saved copies: unreadable rows are skipped; an unknown tier counts as warm', async () => {
+  const { gzipSync } = await import('zlib');
+  const good = gzipSync(JSON.stringify({ tier: 'weird', matches: [], rankings: [] })).toString('base64');
+  const store = {
+    async load() {
+      return [
+        { key: '100:1', body: { v: 1, etag: 'W/"x"', gzip: 'bm90IGd6aXA=' } },   // not gzip
+        { key: 'live:100:1', body: { v: 1, etag: 'W/"x"', gzip: good } },          // bad key
+        { key: '100:1', body: { v: 2, etag: 'W/"x"', gzip: good } },               // unknown version
+        { key: '100:1', body: null },
+        { key: '100:2', body: { v: 1, etag: 'W/"y"', gzip: good } },
+      ];
+    },
+    async save() {},
+  };
+  const { live } = setup({ store });
+  assert.equal(await live.restore(), 1);
+  const out = await live.get(100, 2);
+  assert.equal(out.etag, 'W/"y"');
+  assert.equal(live.stats().byTier.warm, 1);
 });
 
 test('saved copies: nobody watching them after a restart means no calls, and they are forgotten', async () => {
@@ -575,6 +642,46 @@ test('saved copies: a failed save is counted and tried again next time', async (
   assert.equal(await live.save(), 1);
 });
 
+test('limits leave no trace: a watch-cap 429 creates no division, a full 503 is not counted as watched', async () => {
+  const { fake, live } = setup({ clientWatchMax: 1, maxDivisions: 1 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  await live.get(100, 1, { client: 'b' });
+  await assert.rejects(live.get(100, 2, { client: 'a' }), (e) => e.status === 503);   // every slot watched
+  await live.get(100, 1, { client: 'a' });                     // a's refused try didn't count
+  await assert.rejects(live.get(100, 2, { client: 'a' }), (e) => e.status === 503);
+  assert.equal(live.stats().divisions, 1);
+  const cap = setup({ clientWatchMax: 1 });
+  cap.fake.data.event = fake.data.event;
+  await cap.live.get(100, 1, { client: 'a' });
+  await assert.rejects(cap.live.get(100, 2, { client: 'a' }), (e) => e.status === 429);
+  assert.equal(cap.live.stats().divisions, 1, 'no state for the refused division');
+});
+
+test('a division seen while its event was live stays with the live ones once the event is finished', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, 30, 20)];
+  await live.get(100, 1);
+  clock.t = at('2026-12-22T23:00:00-05:00');                   // finished (3 days after)
+  await live.get(100, 1);
+  assert.deepEqual([live.stats().divisions, live.stats().finished], [1, 0]);
+});
+
+test('finished cache: a first copy stuck for a minute is given up and can be dropped', async () => {
+  const { fake, live, clock } = setup({ t: at('2027-01-10T10:00:00-05:00'), maxFinished: 1, firstWaitMs: 20 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2, 3].map(id => ({ id })) });
+  let release;
+  fake.hang = () => new Promise(r => { release = r; });
+  await assert.rejects(live.get(100, 1), (e) => e.status === 503);
+  fake.hang = null;
+  await live.get(100, 2);                                      // 1 still loading: kept, cache over its size
+  assert.equal(live.stats().finished, 2);
+  clock.t += 61 * 1000;
+  await live.get(100, 3);                                      // room: 1 is given up, then dropped with 2
+  assert.equal(live.stats().finished, 1, 'the stuck one was given up and dropped');
+  assert.equal(live.stats().stuck, 1);
+  release();
+});
+
 test('recent matches for the background sync: only when RobotEvents was asked in the last 5 min', async () => {
   const { fake, live, clock } = setup();
   fake.matches = [match(1, 30, 20), match(2, null, null, { scheduled: iso(T10 + 3 * 60 * MIN) })];   // warm: every 5 min
@@ -587,7 +694,7 @@ test('recent matches for the background sync: only when RobotEvents was asked in
 });
 
 // Needs a throwaway Postgres (TEST_DATABASE_URL), like eventSync.test.js
-test('saved copies in Postgres: saved, updated, loaded again; expired and other keys left out', {
+test('saved copies in Postgres: written, re-stamped, loaded again when recent; old ones left out and deleted', {
   skip: process.env.TEST_DATABASE_URL ? false : 'TEST_DATABASE_URL not set',
 }, async () => {
   const admin = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
@@ -596,28 +703,31 @@ test('saved copies in Postgres: saved, updated, loaded again; expired and other 
   await admin.end();
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, options: '-c search_path=live_test' });
   try {
-    await pool.query('DROP TABLE IF EXISTS re_cache');
-    await pool.query(`CREATE TABLE re_cache (key TEXT PRIMARY KEY, body JSONB NOT NULL,
-      fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ)`);
-    await pool.query(`INSERT INTO re_cache (key, body, expires_at) VALUES
-      ('all:/events/1/divisions/1/matches', '[]', NULL),
-      ('live:9:9', '{"v":1}', now() - interval '1 minute')`);
+    await pool.query('DROP TABLE IF EXISTS re_live_copies');
     const store = createLiveStore(pool);
+    await store.ensureSchema();
+    await store.ensureSchema();                                // idempotent
+    await pool.query(`INSERT INTO re_live_copies (key, body, saved_at) VALUES
+      ('9:9', '{"v":1}', now() - interval '40 minutes'),
+      ('8:8', '{"v":1}', now() - interval '2 days')`);
     const { fake, live, clock } = setup({ store });
     fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
     const first = await live.get(100, 1);
     clock.t += 5 * MIN;
     await live.get(100, 1);
     assert.equal(await live.save(), 1);
+    assert.deepEqual((await pool.query('SELECT key FROM re_live_copies ORDER BY key')).rows.map(r => r.key), ['100:1', '9:9'],
+      'a day old: deleted');
+    await pool.query(`UPDATE re_live_copies SET saved_at = now() - interval '20 minutes' WHERE key = '100:1'`);
+    assert.equal(await live.save(), 0, 'unchanged: not written');
+    const [{ age }] = (await pool.query(`SELECT extract(epoch FROM now() - saved_at) AS age FROM re_live_copies WHERE key = '100:1'`)).rows;
+    assert.ok(Number(age) < 60, 're-stamped');
     fake.matches = [match(1, 30, 20, { started: iso(T10 + 4 * MIN) })];
     live.tick();
     await settle();
     await new Promise(r => setTimeout(r, 20));
-    assert.equal(await live.save(), 1, 'changed: saved again (upsert)');
-    const [{ n, hours }] = (await pool.query(
-      `SELECT count(*)::int AS n, round(extract(epoch FROM max(expires_at) - now()) / 3600) AS hours FROM re_cache WHERE key LIKE 'live:%' AND expires_at > now()`)).rows;
-    assert.equal(n, 1);
-    assert.equal(Number(hours), 6);
+    assert.equal(await live.save(), 1, 'changed: written again (upsert)');
+    assert.deepEqual((await store.load()).map(r => r.key), ['100:1'], '40 min old: not loaded');
     const next = setup({ store, t: clock.t });
     assert.equal(await next.live.restore(), 1);
     const served = await next.live.get(100, 1);

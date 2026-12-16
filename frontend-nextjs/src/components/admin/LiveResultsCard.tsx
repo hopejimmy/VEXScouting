@@ -20,6 +20,7 @@ interface LiveStats {
   clientLimited: number;
   watchLimited: number;
   full: number;
+  unavailable: number;
   restored: number;
   saved: number;
   saveErrors: number;
@@ -78,7 +79,7 @@ export function LiveResultsCard({ authFetch, enabled }: LiveResultsCardProps) {
 
   const s = statsQuery.data?.live;
   const q = statsQuery.data?.client;
-  const refused = s ? s.busy + s.slowFirst + s.clientLimited + s.watchLimited + s.full : 0;
+  const refused = s ? s.busy + s.slowFirst + s.clientLimited + s.watchLimited + s.full + s.unavailable : 0;
 
   return (
     <Card>
@@ -115,15 +116,15 @@ export function LiveResultsCard({ authFetch, enabled }: LiveResultsCardProps) {
             <Stat label="Refresh errors" value={n(s.refreshErrors)} warn={s.refreshErrors > 0}
               hint={`Including ${s.stuck} given up after a minute without an answer; the old copy stays served`} />
             <Stat label="Refused (try again)" value={n(refused)} warn={refused > 0}
-              hint={`Busy ${s.busy} · slow first copy ${s.slowFirst} · client opened too many new divisions ${s.clientLimited} · client watching too many ${s.watchLimited} · every slot watched ${s.full}`} />
+              hint={`Busy ${s.busy} · slow first copy ${s.slowFirst} · first copy failed, waiting to retry ${s.unavailable} · client opened too many new divisions ${s.clientLimited} · client watching too many ${s.watchLimited} · every slot watched ${s.full}`} />
             <Stat label="Waiting for budget" value={n(s.deferred)}
               hint="Refreshes put off because the live budget was used up (they run on a later tick)" />
             <Stat label="In memory" value={`${n(s.divisions)} + ${n(s.finished)} finished`}
               hint="Live divisions (unwatched ones forgotten after 30 min) + finished events' divisions (least recently asked dropped)" />
-            <Stat label="Clients" value={n(s.watchers)} hint="Clients (IP, IPv6 /64) that asked for a division in the last 3 minutes" />
+            <Stat label="Clients" value={n(s.watchers)} hint="Clients (IP, IPv6 /64) watching a live event's division (asked in the last 3 minutes; at most 5,000 tracked)" />
             <Stat label="Saved / loaded at start" value={`${n(s.saved)} / ${n(s.restored)}`} warn={s.saveErrors > 0}
               hint={s.storeAttached
-                ? `Changed copies saved every 5 min so a deploy can serve them at once${s.saveErrors ? ` (${s.saveErrors} saves failed)` : ''}`
+                ? `Watched divisions' changed copies saved every 5 min; a deploy loads the ones saved in the last 30 min${s.saveErrors ? ` (${s.saveErrors} saves failed)` : ''}`
                 : 'Not saved (no database attached)'} />
             <Stat label="Reused by event sync" value={n(s.syncReused)}
               hint="Divisions the background sync didn't fetch because live results had a copy from the last 5 minutes" />
