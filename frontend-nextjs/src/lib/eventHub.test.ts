@@ -1,0 +1,98 @@
+// Unit tests for the event hub's URL state and follow rules: `npm test`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ALL_DIVISIONS, safeReturnUrl, parseHubParams, hubHref, defaultTab, localDate, hubFollowed, myTeamsHere, searchTeams, rankingToTeam,
+} from './eventHub.ts';
+import type { EventRanking } from '@/types/skills';
+
+const A = { number: '1234A', name: 'Alpha' };
+const B = { number: '1234B', name: 'Beta' };
+const C = { number: '99C', name: 'Gamma' };
+
+test('safeReturnUrl: a path of this site only', () => {
+  assert.equal(safeReturnUrl('/matches?q=cup&program=all'), '/matches?q=cup&program=all');
+  assert.equal(safeReturnUrl('/'), '/');
+  for (const bad of [null, '', 'matches', '//evil.com', '/\\evil.com', 'https://evil.com', 'javascript:alert(1)',
+    '/ok\nSet-Cookie', '/a\\b', '/' + 'x'.repeat(600)]) {
+    assert.equal(safeReturnUrl(bad), null, String(bad));
+  }
+});
+
+test('parseHubParams: known tabs, valid team numbers and division IDs, a safe way back', () => {
+  assert.deepEqual(parseHubParams(new URLSearchParams('tab=scouting&team=1234a&division=2&returnUrl=/matches?q=x')),
+    { tab: 'scouting', team: '1234A', division: 2, returnUrl: '/matches?q=x' });
+  assert.deepEqual(parseHubParams(new URLSearchParams('tab=live&team=12-34&division=abc&returnUrl=//x.com')),
+    { tab: null, team: null, division: null, returnUrl: null });
+  assert.deepEqual(parseHubParams(new URLSearchParams('')), { tab: null, team: null, division: null, returnUrl: null });
+  assert.equal(parseHubParams(new URLSearchParams('division=0')).division, ALL_DIVISIONS, 'all divisions');
+  assert.equal(hubHref(5, { division: ALL_DIVISIONS }), '/matches/5?division=0');
+});
+
+test('hubHref: only what is given, round trip through parseHubParams', () => {
+  assert.equal(hubHref(64533), '/matches/64533');
+  const href = hubHref('64533', { tab: 'team', team: '1831p', division: 1, returnUrl: '/matches?q=nsw' });
+  assert.equal(href, '/matches/64533?tab=team&team=1831P&division=1&returnUrl=%2Fmatches%3Fq%3Dnsw');
+  assert.deepEqual(parseHubParams(new URL(href, 'http://x').searchParams),
+    { tab: 'team', team: '1831P', division: 1, returnUrl: '/matches?q=nsw' });
+  assert.equal(hubHref(1, { returnUrl: 'https://evil.com', tab: null }), '/matches/1', 'an unsafe way back is left out');
+});
+
+test('defaultTab: Teams before the first day, My team from then on when there is a team', () => {
+  assert.equal(defaultTab('2026-12-18', '2026-12-17', true), 'teams');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', true), 'team');
+  assert.equal(defaultTab('2026-12-18', '2027-01-05', true), 'team', 'after the event too');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', false), 'teams', 'no team: Teams');
+  assert.equal(defaultTab('', '2026-12-18', true), 'teams', 'unknown date: Teams');
+});
+
+test('localDate: the date part of the event\'s own time', () => {
+  assert.equal(localDate('2026-12-18T00:00:00-05:00'), '2026-12-18');
+  assert.equal(localDate(null), '');
+  assert.equal(localDate('soon'), '');
+});
+
+test('hubFollowed: the pick here, else my team if it attends, else my only favorite there', () => {
+  const here = new Set(['1234A', '1234B', '99C']);
+  assert.deepEqual(hubFollowed({ pick: B, def: A, favorites: [], attending: here }), B, 'a pick wins');
+  assert.equal(hubFollowed({ pick: null, def: A, favorites: [C], attending: here }), null, '"no one" picked here stays no one');
+  assert.deepEqual(hubFollowed({ pick: undefined, def: A, favorites: [C], attending: here }), A);
+  assert.deepEqual(hubFollowed({ pick: undefined, def: A, favorites: [], attending: null }), A, 'teams unknown: my team');
+  const notA = new Set(['1234B', '99C']);
+  assert.deepEqual(hubFollowed({ pick: undefined, def: A, favorites: [{ number: '99c', name: 'Gamma' }], attending: notA }), C,
+    'my team is not here: the one favorite that is');
+  assert.equal(hubFollowed({ pick: undefined, def: A, favorites: [B, C], attending: notA }), null, 'two favorites here: no guess');
+  assert.equal(hubFollowed({ pick: undefined, def: null, favorites: [], attending: notA }), null);
+  assert.equal(hubFollowed({ pick: undefined, def: null, favorites: [C], attending: notA, guessFavorite: false }), null,
+    'my pick here was unfollowed: no favorite guessed');
+  assert.deepEqual(hubFollowed({ pick: undefined, def: B, favorites: [C], attending: notA, guessFavorite: false }), B, 'my team still applies');
+});
+
+test('myTeamsHere: followed first, then favorites attending by number, no duplicates', () => {
+  const here = new Set(['1234A', '1234B', '99C']);
+  assert.deepEqual(myTeamsHere(B, [C, { number: '1234a', name: 'Alpha' }, B, { number: '5X', name: 'Away' }], here).map(t => t.number),
+    ['1234B', '99C', '1234A']);
+  assert.deepEqual(myTeamsHere(A, [B], null), [], 'unknown teams: none listed');
+  assert.deepEqual(myTeamsHere({ number: '7Z', name: '' }, [], here), [], 'a followed team that is not here is not listed');
+});
+
+const row = (teamNumber: string, teamName: string) => ({ teamNumber, teamName }) as EventRanking;
+
+test('searchTeams: number prefix first, then number or name containing the text', () => {
+  const teams = [row('1831P', 'Pioneers'), row('62345A', 'Penguins'), row('1940X', 'Xenon'), row('11831A', 'Other')];
+  assert.deepEqual(searchTeams(teams, '').map(t => t.teamNumber), ['1831P', '1940X', '11831A', '62345A']);
+  assert.deepEqual(searchTeams(teams, '1831').map(t => t.teamNumber), ['1831P', '11831A']);
+  assert.deepEqual(searchTeams(teams, 'pen').map(t => t.teamNumber), ['62345A']);
+  assert.deepEqual(searchTeams(teams, 'P ').map(t => t.teamNumber), ['1831P', '62345A'], 'trimmed; names count too');
+  assert.equal(searchTeams(teams, '', 2).length, 2);
+});
+
+test('rankingToTeam: a favorite with the team\'s number, name and program', () => {
+  const t = rankingToTeam({ ...row('1831P', 'Pioneers'), organization: 'Club', region: 'NSW', country: 'Australia', worldRank: 12,
+    combinedScore: 150, grade: 'High School' } as EventRanking, 'VRC');
+  assert.equal(t.teamNumber, '1831P');
+  assert.equal(t.teamName, 'Pioneers');
+  assert.equal(t.matchType, 'VRC');
+  assert.equal(t.rank, 12);
+  assert.equal(t.country, 'Australia');
+});

@@ -2,7 +2,8 @@
 
 // One team's matches at an event (Predict Matches for VRC, partner skills for
 // VEX IQ), refreshed every minute while the event runs. Used by
-// /team/[teamNumber]/event/[eventId]; takes the event from props instead of the URL.
+// /team/[teamNumber]/event/[eventId] and the event hub's My team tab; takes the
+// event from props instead of the URL.
 
 import { useState, useEffect, useMemo, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
@@ -32,10 +33,15 @@ export interface TeamEventViewProps {
     eventEnd: string;
     /** Shown above the title (the page's back button) */
     back?: ReactNode;
+    /** False where the page shows the event's name itself (the event hub) */
+    showTitle?: boolean;
+    /** Where "View Event Rankings" goes (default: the rankings page, back to the team page) */
+    rankingsHref?: string;
 }
 
 export function TeamEventView({
     teamNumber, eventId, divisionId, divisionName, matchType, season, eventName, eventStart, eventEnd, back,
+    showTitle = true, rankingsHref,
 }: TeamEventViewProps) {
     const router = useRouter();
     const [isOngoing, setIsOngoing] = useState(false);
@@ -120,6 +126,10 @@ export function TeamEventView({
     };
 
     const handleFallbackClick = () => {
+        if (rankingsHref) {
+            router.push(rankingsHref);
+            return;
+        }
         // Navigate to event rankings with return URL set to Team Details page
         // The button on Rankings page says "Back to Team Details", so we route there.
         const teamParams = new URLSearchParams({ matchType });
@@ -146,7 +156,7 @@ export function TeamEventView({
 
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                    <h1 className="text-3xl font-bold text-gray-900 mb-2">{eventName}</h1>
+                    {showTitle && <h1 className="text-3xl font-bold text-gray-900 mb-2">{eventName}</h1>}
                     <div className="flex items-center text-gray-600 space-x-4">
                         <div className="flex items-center">
                             <Calendar className="w-4 h-4 mr-2" />

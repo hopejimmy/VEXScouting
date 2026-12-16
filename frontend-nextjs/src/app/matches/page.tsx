@@ -2,7 +2,7 @@
 
 // Matches: find events (VRC and VEX IQ) — today by default, this weekend, any
 // date, by name, near me — and my teams' events in the next two weeks. Rows open
-// the event's existing pages for now (the event hub comes later).
+// the event hub (/matches/[eventId]).
 
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
@@ -15,7 +15,7 @@ import { useEventSearch, useMyTeamsEvents, useNearMe, type EventRow as Row } fro
 import { useDebounce } from '@/hooks/useDebounce';
 import { useMyTeam } from '@/contexts/MyTeamContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
-import { MY_TEAM_PROGRAMS } from '@/lib/myTeam';
+import { MY_TEAM_PROGRAMS, isProgram } from '@/lib/myTeam';
 import {
   AREA_KEY, MAX_QUERY, RADII, RADIUS_KEY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
   normalizeState, parseArea, parseMatchesParams, parseRadius, radiusApplies, rangeFor, searchable, searchQuery, widerRadius,
@@ -88,6 +88,7 @@ function MatchesView() {
   ], [followedBy.VRC, followedBy.VEXIQ, favorites]);   // eslint-disable-line react-hooks/exhaustive-deps
   const teams = useMemo(() => myTeamNumbers(mine), [mine]);
   const followedPrograms = MY_TEAM_PROGRAMS.filter(p => followedBy[p]);
+  const favoriteKeys = useMemo(() => new Set(favorites.map(f => `${f.teamNumber.toUpperCase()}::${f.matchType}`)), [favorites]);
   const defaultProgram: ProgramFilter = followedPrograms.length === 1 ? followedPrograms[0] : 'all';
 
   const hasTeams = teams.length > 0;
@@ -153,10 +154,14 @@ function MatchesView() {
   const events = pages.flatMap(p => p.events);
   const total = pages[0]?.total ?? 0;
   const facets = pages[0]?.facets;
-  const row = (e: Row) => (
-    <EventRow key={e.id} event={e} today={today!} returnUrl={returnUrl}
-      myTeams={myTeamsAt(e, mine)} followed={followedBy[e.matchType] ?? null} />
-  );
+  // Chips at an event: the team followed there (my team, or the one picked there) and favorites
+  const row = (e: Row) => {
+    const here = isProgram(e.matchType) ? myTeam.followed(e.matchType, e.id)?.number ?? null : null;
+    const picked = here !== null && myTeam.store.byEvent[String(e.id)]?.team?.number === here;
+    const teams = myTeamsAt(e, mine).filter(n => n.toUpperCase() === here || favoriteKeys.has(`${n.toUpperCase()}::${e.matchType}`));
+    if (picked && !teams.some(n => n.toUpperCase() === here)) teams.unshift(here);   // picked there, so it attends
+    return <EventRow key={e.id} event={e} today={today!} returnUrl={returnUrl} myTeams={teams} followed={here} />;
+  };
 
   return (
     <div className="space-y-6">
