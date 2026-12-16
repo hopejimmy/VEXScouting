@@ -17,8 +17,8 @@ import { useMyTeam } from '@/contexts/MyTeamContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { MY_TEAM_PROGRAMS } from '@/lib/myTeam';
 import {
-  AREA_KEY, MAX_QUERY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
-  normalizeState, parseArea, parseMatchesParams, rangeFor, searchable, searchQuery,
+  AREA_KEY, MAX_QUERY, RADII, RADIUS_KEY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
+  normalizeState, parseArea, parseMatchesParams, parseRadius, radiusApplies, rangeFor, searchable, searchQuery, widerRadius,
   type AreaChoice, type MatchesState, type MyTeamRef, type ProgramFilter,
 } from '@/lib/matches';
 
@@ -55,12 +55,16 @@ function MatchesView() {
   const myTeam = useMyTeam();
   const { favorites } = useFavorites();
 
-  // Browser-only inputs (local date, remembered area), read after mount to match the server render
+  // Browser-only inputs (local date, remembered area and radius), read after mount to match the server render
   const [today, setToday] = useState<string | null>(null);
   const [area, setAreaState] = useState<AreaChoice | null>(null);
+  const [radius, setRadiusState] = useState(() => parseRadius(null));
   useEffect(() => {
     setToday(localDateKey());
-    try { setAreaState(parseArea(localStorage.getItem(AREA_KEY))); } catch { /* storage off */ }
+    try {
+      setAreaState(parseArea(localStorage.getItem(AREA_KEY)));
+      setRadiusState(parseRadius(localStorage.getItem(RADIUS_KEY)));
+    } catch { /* storage off */ }
     // A tab left open past midnight: Today moves on when the page is looked at again
     const refresh = () => { if (document.visibilityState === 'visible') setToday(localDateKey()); };
     document.addEventListener('visibilitychange', refresh);
@@ -70,6 +74,10 @@ function MatchesView() {
   const setArea = (a: AreaChoice) => {
     setAreaState(a);
     try { localStorage.setItem(AREA_KEY, JSON.stringify(a)); } catch { /* storage off */ }
+  };
+  const setRadius = (km: number) => {
+    setRadiusState(km);
+    try { localStorage.setItem(RADIUS_KEY, String(km)); } catch { /* storage off */ }
   };
 
   // My teams: followed teams first, then favorites
@@ -134,8 +142,8 @@ function MatchesView() {
   const effectiveArea: AreaChoice = area ?? { area: near.position ? 'all' : 'NA', country: null, region: null };
 
   const params = useMemo(() => (ready ? searchQuery(state, {
-    today: today!, area, near: near.position, teams, facets: true,
-  }) : null), [ready, today, area, near.position, teams, state.range, state.date, state.q, state.program, state.mine]);   // eslint-disable-line react-hooks/exhaustive-deps
+    today: today!, area, near: near.position, radius, teams, facets: true,
+  }) : null), [ready, today, area, near.position, radius, teams, state.range, state.date, state.q, state.program, state.mine]);   // eslint-disable-line react-hooks/exhaustive-deps
   const search = useEventSearch(params);
   const strip = useMyTeamsEvents(ready && teams.length ? myTeamsQuery(today!, teams) : null);
 
@@ -198,6 +206,12 @@ function MatchesView() {
             {near.status === 'locating' ? <Loader2 className="h-4 w-4 animate-spin" /> : <LocateFixed className="h-4 w-4" />}
             Near me
           </Button>
+          {near.status === 'on' && radiusApplies(state) && (
+            <select aria-label="Distance" value={radius} onChange={(e) => setRadius(Number(e.target.value))}
+              className="h-9 rounded-md border border-gray-300 bg-white px-2 text-sm">
+              {RADII.map(km => <option key={km} value={km}>within {km.toLocaleString('en-US')} km</option>)}
+            </select>
+          )}
           {teams.length > 0 && (
             <label className="inline-flex items-center gap-2 text-sm text-gray-700">
               <input type="checkbox" checked={state.mine} className="h-4 w-4 rounded border-gray-300"
@@ -218,14 +232,14 @@ function MatchesView() {
             <button type="button" className="font-semibold underline" onClick={() => search.refetch()}>Try again</button>
           </div>
         ) : search.isLoading || (events.length === 0 && search.isPlaceholderData) ? <ListSkeleton /> : events.length === 0 ? (
-          <EmptyState state={state} area={effectiveArea} near={!!near.position}
-            onAllAreas={() => setArea({ area: 'all', country: null, region: null })}
+          <EmptyState state={state} area={effectiveArea} near={!!near.position} radius={radius}
+            onAllAreas={() => setArea({ area: 'all', country: null, region: null })} onRadius={setRadius}
             onNext14={() => setState({ range: 'next14' })} />
         ) : (
           <>
             <p className="mb-3 text-sm text-gray-500" aria-live="polite">
               {total === events.length ? `${total} event${total === 1 ? '' : 's'}` : `Showing ${events.length} of ${total} events`}
-              {near.position && state.range !== 'any' ? ', nearest first' : ''}
+              {near.position && radiusApplies(state) ? ` within ${radius.toLocaleString('en-US')} km, nearest first` : ''}
             </p>
             <ul className={`space-y-3 transition-opacity ${search.isPlaceholderData ? 'opacity-60' : ''}`}>{events.map(row)}</ul>
             {search.hasNextPage && (
@@ -270,18 +284,27 @@ function MyTeamsStrip({ rows, total, loading, row }: {
   );
 }
 
-function EmptyState({ state, area, near, onAllAreas, onNext14 }: {
-  state: MatchesState; area: AreaChoice; near: boolean; onAllAreas: () => void; onNext14: () => void;
+function EmptyState({ state, area, near, radius, onAllAreas, onRadius, onNext14 }: {
+  state: MatchesState; area: AreaChoice; near: boolean; radius: number;
+  onAllAreas: () => void; onRadius: (km: number) => void; onNext14: () => void;
 }) {
   const where = area.region ?? area.country ?? (area.area === 'NA' ? 'North America' : null);
   const when = RANGES.find(r => r.id === state.range)?.label.toLowerCase();
+  const inRadius = near && radiusApplies(state);
+  const wider = inRadius ? widerRadius(radius) : null;
   return (
     <div className="rounded-lg border border-dashed border-gray-300 bg-white p-6 text-center text-sm text-gray-600">
       <p>
-        No events found{state.q.trim() ? ` for “${state.q.trim()}”` : ''}{where ? ` in ${where}` : ''}
+        No events found{state.q.trim() ? ` for “${state.q.trim()}”` : ''}
+        {inRadius ? ` within ${radius.toLocaleString('en-US')} km` : ''}{where ? ` in ${where}` : ''}
         {state.range !== 'any' && when ? ` (${when})` : ''}.
       </p>
       <div className="mt-3 flex flex-wrap justify-center gap-2">
+        {wider && (
+          <Button type="button" variant="outline" size="sm" onClick={() => onRadius(wider)}>
+            Within {wider.toLocaleString('en-US')} km
+          </Button>
+        )}
         {(area.area === 'NA' || area.country || area.region) && !near && (
           <Button type="button" variant="outline" size="sm" onClick={onAllAreas}>Show all areas</Button>
         )}

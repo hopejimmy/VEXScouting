@@ -88,6 +88,16 @@ test('near: rounded to about 1 km, range-checked, and switches the default area 
   bad({ date: '2026-12-13', near: { a: '43.65,-79.38' } }, /latitude,longitude/);
 });
 
+test('within: whole km from 1 to 5000, only with near', () => {
+  assert.equal(parseSearch({ date: '2026-12-13', near: '43.65,-79.38', within: '250' }).within, 250);
+  assert.equal(parseSearch({ date: '2026-12-13', near: '43.65,-79.38' }).within, undefined);
+  bad({ date: '2026-12-13', within: '250' }, /within needs near/);
+  bad({ date: '2026-12-13', near: '43.65,-79.38', within: '0' }, /between 1 and 5000/);
+  bad({ date: '2026-12-13', near: '43.65,-79.38', within: '5001' }, /between 1 and 5000/);
+  bad({ date: '2026-12-13', near: '43.65,-79.38', within: '2.5' }, /whole number/);
+  bad({ date: '2026-12-13', near: '43.65,-79.38', within: 'far' }, /whole number/);
+});
+
 test('searchKey tells searches apart, including by position', () => {
   const a = parseSearch({ date: '2026-12-13' });
   const b = parseSearch({ date: '2026-12-13', near: '43.65,-79.38' });
@@ -96,6 +106,9 @@ test('searchKey tells searches apart, including by position', () => {
   assert.notEqual(searchKey(a), searchKey(b));
   assert.notEqual(searchKey(b), searchKey(c));
   assert.equal(searchKey(b), searchKey(d));
+  const e = parseSearch({ date: '2026-12-13', near: '43.65,-79.38', within: '250' });
+  assert.notEqual(searchKey(b), searchKey(e));
+  assert.notEqual(searchKey(e), searchKey(parseSearch({ date: '2026-12-13', near: '43.65,-79.38', within: '500' })));
   // today only matters without dates
   assert.equal(searchKey(parseSearch({ date: '2026-12-13', today: '2026-12-12' })), searchKey(a));
   assert.notEqual(searchKey(parseSearch({ q: 'cup', today: '2026-12-12' })), searchKey(parseSearch({ q: 'cup', today: '2026-12-13' })));
@@ -266,6 +279,22 @@ test('near: the whole world by default, nearest first, events without coordinate
   assert.equal(km[106], undefined);
   // with an area, the area still applies
   assert.ok(!ids(await search({ date: '2026-12-13', near: '43.65,-79.38', area: 'NA' })).includes(105));
+});
+
+test('within: only events at most that far, nearest first; facets count the same events', { skip }, async () => {
+  const near = { date: '2026-12-13', near: '43.65,-79.38' };
+  assert.deepEqual(ids(await search({ ...near, within: '10' })), [101]);
+  const r = await search({ ...near, within: '500', facets: '1' });
+  // Pittsburgh (~330 km) is in; Dallas and Shanghai are too far; no coordinates: left out
+  assert.deepEqual(ids(r), [101, 102]);
+  assert.equal(r.total, 2);
+  assert.deepEqual(r.facets.countries, [{ name: 'Canada', n: 1 }, { name: 'United States', n: 1 }]);
+  assert.deepEqual(ids(await search({ ...near, within: '5000' })), [101, 102, 103]);
+  // an area still applies on top
+  assert.deepEqual(ids(await search({ ...near, within: '500', country: 'Canada' })), [101]);
+  // past the end: the total still counts within the radius
+  const past = await search({ ...near, within: '500', offset: '5' });
+  assert.deepEqual([past.events.length, past.total], [0, 2]);
 });
 
 test('near on a text search keeps its order and adds distances', { skip }, async () => {

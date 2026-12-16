@@ -26,6 +26,9 @@ export interface MatchesState {
 export interface AreaChoice { area: 'NA' | 'all'; country: string | null; region: string | null }
 export const AREA_KEY = 'vex-matches-area';
 export const NEAR_KEY = 'vex-matches-near';   // '1' = use my position, '0' = don't (the position itself is never stored)
+export const RADIUS_KEY = 'vex-matches-radius';
+export const RADII = [100, 250, 500, 1000] as const;   // km: Near me only lists dated events this close
+export const DEFAULT_RADIUS = 250;
 export const MY_TEAMS_DAYS = 14;
 export const MAX_TEAMS = 100;                  // the API's limit for teams=
 export const MAX_QUERY = 60;                   // the API's limits for q=: characters, words
@@ -127,6 +130,17 @@ export function matchesUrl(s: MatchesState, defaultProgram: ProgramFilter = 'all
 }
 
 /** Reads the remembered area; anything unreadable is "not chosen" (null). */
+/** A remembered Near me radius; anything else is the default. */
+export function parseRadius(raw: string | null): number {
+  const n = Number(raw);
+  return (RADII as readonly number[]).includes(n) ? n : DEFAULT_RADIUS;
+}
+
+/** The next wider radius, or null at the widest. */
+export function widerRadius(km: number): number | null {
+  return RADII.find(r => r > km) ?? null;
+}
+
 export function parseArea(raw: string | null): AreaChoice | null {
   if (!raw) return null;
   try {
@@ -158,6 +172,7 @@ export interface SearchOptions {
   today: string;
   area: AreaChoice | null;          // null = not chosen
   near: { lat: number; lon: number } | null;
+  radius?: number;                  // km, with near: dated searches list only events this close
   teams: string[];
   offset?: number;
   facets?: boolean;
@@ -182,12 +197,19 @@ export function searchQuery(s: MatchesState, o: SearchOptions): URLSearchParams 
   if (!sp.has('date') && !sp.has('from') && !sp.has('q') && !sp.has('mine')) sp.set('date', o.today);
   if (s.program !== 'all') sp.set('program', s.program);
   placeParams(sp, o.area, !!o.near);
-  if (o.near) sp.set('near', `${o.near.lat.toFixed(2)},${o.near.lon.toFixed(2)}`);
+  if (o.near) {
+    sp.set('near', `${o.near.lat.toFixed(2)},${o.near.lon.toFixed(2)}`);
+    // Near me narrows a dated list; a name or my-teams search still finds the event wherever it is
+    if (o.radius && radiusApplies(s)) sp.set('within', String(o.radius));
+  }
   sp.set('today', o.today);
   if (o.offset) sp.set('offset', String(o.offset));
   if (o.facets) sp.set('facets', '1');
   return sp;
 }
+
+/** Whether Near me's radius (and nearest-first order) applies: searches with dates. */
+export const radiusApplies = (s: MatchesState) => s.range !== 'any';
 
 /** Area params: a chosen area always applies; otherwise North America, or everywhere when near me is on. */
 function placeParams(sp: URLSearchParams, area: AreaChoice | null, near: boolean) {

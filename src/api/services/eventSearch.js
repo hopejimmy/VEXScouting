@@ -18,7 +18,8 @@
 // (leagues: RobotEvents leaves event_type empty, so length is the only sign),
 // each by start date. For a text or team search without dates: current and
 // upcoming events first (soonest first), then past ones (latest first); `near`
-// then only adds the distance to each row.
+// then only adds the distance to each row. `within` (needs `near`) keeps only
+// events at most that many km away; events without coordinates are left out.
 //
 // `near` is the user's position, rounded to 2 decimals (about 1 km). It is not
 // stored, and redactUrl() keeps it out of the request log.
@@ -34,6 +35,7 @@ export const LIMITS = {
   defaultLimit: 25,
   maxLimit: 50,
   maxOffset: 1000,
+  maxWithinKm: 5000,
 };
 
 const PROGRAMS = ['VRC', 'VEXIQ'];
@@ -86,6 +88,7 @@ const int = (v, name, min, max, fallback) => {
  *   program=VRC|VEXIQ
  *   area=NA (default; all with near) | all;   country= / region= narrow further (country overrides area)
  *   near=LAT,LON               the user's position: rounded to 2 decimals; adds distanceKm, and sorts a date search by it
+ *   within=KM                  with near: only events at most KM away (1 to 5000)
  *   limit= (25, max 50), offset=
  *   today=YYYY-MM-DD           the user's local date, for ordering text / team searches
  *   facets=1                   also return countries / states with event counts
@@ -151,6 +154,11 @@ export function parseSearch(query = {}, now = Date.now()) {
     if (!m || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new SearchError('near must be latitude,longitude');
     p.near = { lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100 };
   }
+  const within = int(query.within, 'within', 1, LIMITS.maxWithinKm, null);
+  if (within !== null) {
+    if (!p.near) throw new SearchError('within needs near');
+    p.within = within;
+  }
   // Nearest first makes the area moot, and a visitor abroad would see nothing nearby in North America
   const area = text(query.area, 10) || (p.near ? 'all' : 'NA');
   if (!['NA', 'all'].includes(area)) throw new SearchError('area must be NA or all');
@@ -171,7 +179,7 @@ export function parseSearch(query = {}, now = Date.now()) {
 export function searchKey(p) {
   // today only orders searches without dates
   return JSON.stringify([p.from, p.to, p.words, p.teams, p.mine, p.program, p.area, p.country, p.region,
-    p.near, p.limit, p.offset, p.from ? null : p.today, p.facets]);
+    p.near, p.within ?? null, p.limit, p.offset, p.from ? null : p.today, p.facets]);
 }
 
 /**
@@ -193,6 +201,19 @@ export function redactUrl(url) {
 }
 
 const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/** Distance in km from `near` to the event (NULL without coordinates); `add` binds a value. */
+function distanceSql(near, add) {
+  const lat = add(near.lat);
+  const lon = add(near.lon);
+  const c = `e.body->'location'->'coordinates'`;
+  // Haversine; the coordinates were checked when the event was stored (reData.slimEvent)
+  return `CASE WHEN jsonb_typeof(${c}->'lat') = 'number' AND jsonb_typeof(${c}->'lon') = 'number' THEN
+      12742 * asin(least(1, sqrt(
+        power(sin(radians((${c}->>'lat')::float - ${lat}::float) / 2), 2)
+        + cos(radians(${lat}::float)) * cos(radians((${c}->>'lat')::float))
+          * power(sin(radians((${c}->>'lon')::float - ${lon}::float) / 2), 2)))) END`;
+}
 
 /**
  * WHERE clause and values for parsed params. `withPlace: false` leaves out the
@@ -220,6 +241,8 @@ export function buildWhere(p, { withPlace = true } = {}) {
   if (p.mine) {
     where.push(`EXISTS (SELECT 1 FROM re_event_teams t WHERE t.event_id = e.id AND t.team_number = ANY(${add(p.teams)}))`);
   }
+  // The radius stays in the facet counts too: it isn't one of the area pickers
+  if (p.near && p.within) where.push(`${distanceSql(p.near, add)} <= ${add(p.within)}`);
   if (withPlace) {
     if (p.country) where.push(`e.body->'location'->>'country' = ${add(p.country)}`);
     else if (p.area === 'NA') where.push(`e.body->'location'->>'country' = ANY(${add(NORTH_AMERICA)})`);
@@ -253,18 +276,7 @@ export async function searchEvents(pool, p) {
   const { sql: where, values } = buildWhere(p);
   const v = [...values];
   const add = (x) => { v.push(x); return `$${v.length}`; };
-  let distance = 'NULL::float';
-  if (p.near) {
-    const lat = add(p.near.lat);
-    const lon = add(p.near.lon);
-    const c = `e.body->'location'->'coordinates'`;
-    // Haversine, km; the coordinates were checked when the event was stored (reData.slimEvent)
-    distance = `CASE WHEN jsonb_typeof(${c}->'lat') = 'number' AND jsonb_typeof(${c}->'lon') = 'number' THEN
-      12742 * asin(least(1, sqrt(
-        power(sin(radians((${c}->>'lat')::float - ${lat}::float) / 2), 2)
-        + cos(radians(${lat}::float)) * cos(radians((${c}->>'lat')::float))
-          * power(sin(radians((${c}->>'lon')::float - ${lon}::float) / 2), 2)))) END`;
-  }
+  const distance = p.near ? distanceSql(p.near, add) : 'NULL::float';
   let order;
   if (p.from) {
     order = p.near ? 'distance_km ASC NULLS LAST, long, start_date, name, id' : 'long, start_date, name, id';

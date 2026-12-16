@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import {
   localDateKey, isDateKey, addDays, weekend, rangeDates, parseMatchesParams, matchesUrl, parseArea,
   myTeamNumbers, myTeamsAt, searchQuery, myTeamsQuery, eventStatus, nextSession, formatDates,
-  formatDistance, formatPlace, isLeague, roundPosition, searchable, normalizeState, rangeFor, type MatchesState,
+  formatDistance, formatPlace, isLeague, roundPosition, searchable, normalizeState, rangeFor, parseRadius, widerRadius,
+  type MatchesState,
 } from './matches.ts';
 
 const base: MatchesState = { range: 'today', date: null, q: '', program: 'all', mine: false };
@@ -126,6 +127,13 @@ test('search query: dates, text, teams, program, area, position', () => {
     { date: '2026-12-15', area: 'all', near: '43.65,-79.38', today: '2026-12-15' });
   assert.deepEqual(q({}, { near: { lat: 43.65, lon: -79.38 }, area: { area: 'NA', country: null, region: 'Ontario' } }),
     { date: '2026-12-15', area: 'NA', region: 'Ontario', near: '43.65,-79.38', today: '2026-12-15' });
+  // the radius narrows dated lists only; a name or my-teams search still finds the event anywhere
+  const near = { near: { lat: 43.65, lon: -79.38 }, radius: 250 };
+  assert.deepEqual(q({}, near), { date: '2026-12-15', area: 'all', near: '43.65,-79.38', within: '250', today: '2026-12-15' });
+  assert.equal(q({ range: 'next14' }, near).within, '250');
+  assert.equal(q({ range: 'any', q: 'world champ' }, near).within, undefined);
+  assert.equal(q({ range: 'any', mine: true }, { ...near, teams: ['1234A'] }).within, undefined);
+  assert.equal(q({}, { radius: 250 }).within, undefined);   // no position, no radius
   assert.deepEqual(q({}, { area: { area: 'all', country: 'Canada', region: null }, offset: 25, facets: true }),
     { date: '2026-12-15', country: 'Canada', today: '2026-12-15', offset: '25', facets: '1' });
   // never a search the API rejects: mine without teams, or bad text, falls back to today
@@ -133,6 +141,16 @@ test('search query: dates, text, teams, program, area, position', () => {
   assert.deepEqual(q({ range: 'any', q: 'a' }), { date: '2026-12-15', area: 'NA', today: '2026-12-15' });
   assert.deepEqual(Object.fromEntries(myTeamsQuery('2026-12-15', ['1234A', '4010G'])),
     { from: '2026-12-15', to: '2026-12-28', teams: '1234A,4010G', mine: '1', area: 'all', limit: '50', today: '2026-12-15' });
+});
+
+test('radius: a remembered choice or 250 km; wider steps up to 1000 km', () => {
+  assert.equal(parseRadius('500'), 500);
+  assert.equal(parseRadius(null), 250);
+  assert.equal(parseRadius('42'), 250);
+  assert.equal(parseRadius('junk'), 250);
+  assert.equal(widerRadius(100), 250);
+  assert.equal(widerRadius(250), 500);
+  assert.equal(widerRadius(1000), null);
 });
 
 test('status: leagues run only on their session days', () => {
