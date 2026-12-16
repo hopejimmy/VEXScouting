@@ -63,7 +63,25 @@ const guide: Guide = {
         img('team', 1920, 525, 'Team 95014X page header with rank, favorite and compare buttons, and skills scores'),
         img('team-events', 1920, 900, 'Season events for team 95014X with dates, locations and awards'),
       ],
-      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 4).</>,
+      tip: <>Click a <b>past</b> event to see the team&apos;s matches there. Click an <b>upcoming</b> event to scout the teams registered for it (step 5).</>,
+    },
+    {
+      id: 'matches',
+      title: 'Find an event: Matches',
+      body: (
+        <>
+          <p>
+            <b>Matches</b> in the top menu lists VRC and VEX IQ events. It opens on <b>Today</b>: events running today in North America,
+            using each event&apos;s own local dates. Switch to <b>This weekend</b>, <b>Next 14 days</b>, <b>Last 14 days</b> or pick a date,
+            or search by event name, SKU, city or venue. Filter by program and by area (a country, then a state or province); the area you pick is remembered.
+          </p>
+          <p>
+            <b>Near me</b> sorts the list nearest first and shows how far away each event is. Leagues show only on their session days.
+            If you follow a team or have favorites, <b>My teams&apos; events</b> at the top lists where they compete in the next two weeks,
+            and <b>Only events with my teams</b> narrows the list to them. Click an event to see its teams, or a team&apos;s chip to open that team at the event.
+          </p>
+        </>
+      ),
     },
     {
       id: 'teamwork',
@@ -165,6 +183,7 @@ const guide: Guide = {
   ],
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
+    { q: 'Does Near me track my location?', a: <>No. Your browser asks first; the position is rounded to about 1 km, sent only with the event search to sort the list, and not saved by the site. Turn <b>Near me</b> off to stop using it.</> },
     { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, the team you follow, your compare list and your partner notes are saved in your browser on this device.</> },
     { q: 'Who can see my notes?', a: <>Only you: they stay in your browser and are never sent to the site. Clearing your browser data removes them, so use <b>Share all notes</b> on the Scouting page now and then to keep a copy.</> },
     { q: 'Why is there no win prediction for VEX IQ?', a: <>Teamwork matches are cooperative: both teams share the score, so there is no opponent to predict against. Partner ranks and driver skills are the more useful signal.</> },

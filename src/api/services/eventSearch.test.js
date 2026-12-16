@@ -246,6 +246,8 @@ test('a day: events running that day in North America, short ones first, then lo
   assert.equal(r.events.find(e => e.id === 102).teamCount, null);   // never synced
   assert.deepEqual(r.events.find(e => e.id === 103).sessions, ['2026-11-05', '2026-12-13', '2027-02-26']);
   assert.equal(toronto.distanceKm, undefined);
+  assert.equal(toronto.seasonId, 204);
+  assert.deepEqual(toronto.divisions, [{ id: 1, name: 'Div 1' }]);
 });
 
 test('a league with listed sessions only shows on a session day', { skip }, async () => {

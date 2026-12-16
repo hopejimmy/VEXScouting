@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import {
-  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList, UserCheck,
+  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList, UserCheck, CalendarDays,
 } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useRef, useState, type ComponentType } from 'react';
@@ -149,6 +149,7 @@ export function Header() {
             {/* Desktop and tablet */}
             <nav className="hidden md:flex items-center gap-1" aria-label="Main">
               {topLink({ icon: Home, label: 'Home', path: '/' })}
+              {topLink({ icon: CalendarDays, label: 'Matches', path: '/matches' })}
 
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
@@ -223,6 +224,7 @@ export function Header() {
                 <DropdownMenu.Content align="end" sideOffset={6}
                   className={`${menuContent} w-60 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto`}>
                   {menuLink({ icon: Home, label: 'Home', path: '/' })}
+                  {menuLink({ icon: CalendarDays, label: 'Matches', path: '/matches' })}
                   <DropdownMenu.Label className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                     My Teams
                   </DropdownMenu.Label>
