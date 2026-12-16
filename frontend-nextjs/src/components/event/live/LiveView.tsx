@@ -91,7 +91,14 @@ export function LiveView({ eventId, program, division, divisionPending = false, 
   if (!q.data) {
     const err = q.error;
     if (!err) return <LiveSkeleton />;
-    if (err.status === 404) return <Empty>RobotEvents has no results for {division.name} of this event.</Empty>;
+    if (err.status === 404) {
+      return (
+        <Empty>
+          RobotEvents has no results for {division.name} of this event.
+          <div><Button variant="outline" className="mt-4" onClick={() => q.refetch()} disabled={q.isFetching}>Try again</Button></div>
+        </Empty>
+      );
+    }
     const retrying = willRetry(err);
     return (
       <Card className={`py-0 ${retrying ? 'border-amber-200 bg-amber-50' : 'border-red-200 bg-red-50'}`}>
@@ -304,7 +311,9 @@ function Schedule({ matches, program, marks, myTeams }: {
   const [onlyMine, setOnlyMine] = useState(false);
   const [team, setTeam] = useState('');
   const [upcoming, setUpcoming] = useState(false);
-  const [practice, setPractice] = useState(() => !matches.some(m => !isPractice(m)));   // practice only so far: shown
+  // Practice matches: shown while there is nothing else, until the viewer chooses
+  const [practiceChoice, setPractice] = useState<boolean | null>(null);
+  const practice = practiceChoice ?? !matches.some(m => !isPractice(m));
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const hasPractice = matches.some(isPractice);
   const query = team.trim().toUpperCase();
@@ -335,7 +344,7 @@ function Schedule({ matches, program, marks, myTeams }: {
           )}
           <button type="button" className={chip(upcoming)} aria-pressed={upcoming} onClick={() => setUpcoming(v => !v)}>Upcoming only</button>
           {hasPractice && (
-            <button type="button" className={chip(practice)} aria-pressed={practice} onClick={() => setPractice(v => !v)}>Practice</button>
+            <button type="button" className={chip(practice)} aria-pressed={practice} onClick={() => setPractice(!practice)}>Practice</button>
           )}
           <input type="search" value={team} onChange={e => setTeam(e.target.value)} placeholder="Team" aria-label="Filter by team"
             className="w-24 rounded-md border border-gray-300 px-2 py-1 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200" />

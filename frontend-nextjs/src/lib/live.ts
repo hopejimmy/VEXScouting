@@ -56,6 +56,7 @@ const BLOCK_GAP = 30 * MIN;            // a longer gap in the schedule starts a 
 const STALE_AFTER = 15 * MIN;          // no new result for this long while matches are due
 const OVERDUE_WITHIN = 3 * 60 * MIN;   // ... and a match was due in this window
 const MIN_POLL = 10_000;
+const MAX_POLL = 25 * MIN;             // under the server's 30 min: it forgets a division nobody asked for
 const POLL_JITTER = 10_000;
 
 const time = (s: string | null | undefined): number | null => {
@@ -118,7 +119,9 @@ const playedAt = (m: LiveMatch) => time(m.started) ?? time(m.scheduled) ?? 0;
 /**
  * Qualifications left unscored while at least 3 later ones were scored: a
  * no-show 0-0 that RobotEvents never marks scored. They don't hold up the
- * stage, "up next" or the "no new results" note.
+ * stage, "up next" or the "no new results" note. (A match postponed to the
+ * end of the qualifications counts too: it leaves "up next" until it is
+ * played, and still shows in the schedule.)
  */
 export function skipped(matches: readonly LiveMatch[]): Set<number> {
   const quals = matches.filter(isQualification).sort(byOrder);
@@ -285,12 +288,14 @@ export const polls = (tier: LiveTier | undefined) => tier === 'hot' || tier === 
  * Milliseconds until the next poll: when the server's copy expires (its
  * Cache-Control max-age, relative, so a wrong clock on the viewer's computer
  * doesn't matter), plus 0–10 s so viewers spread out, never sooner than 10 s.
- * Without max-age: from X-Next-Update-At. Null: no next update.
+ * Without max-age: from X-Next-Update-At. At most 25 min apart (cold: 30
+ * min), so the server still has the division and the poll stays cheap.
+ * Null: no next update.
  */
 export function pollGap(maxAgeSec: number | null, nextUpdateAt: number | null, now: number, random: number = Math.random()): number | null {
   const base = maxAgeSec != null && Number.isFinite(maxAgeSec) ? maxAgeSec * 1000 : nextUpdateAt != null ? nextUpdateAt - now : null;
   if (base == null) return null;
-  return Math.max(MIN_POLL, base) + Math.floor(random * POLL_JITTER);
+  return Math.min(MAX_POLL, Math.max(MIN_POLL, base)) + Math.floor(random * POLL_JITTER);
 }
 
 /** A failed request worth trying again: offline (0), too many requests, or a server error. Not 400 / 404. */

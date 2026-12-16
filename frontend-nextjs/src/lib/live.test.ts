@@ -162,7 +162,8 @@ test('polls / pollGap: poll until finished, when the server copy expires (max-ag
   assert.equal(pollGap(60, null, 0, 0), 60_000);
   assert.equal(pollGap(60, null, 0, 0.999), 69_990);
   assert.equal(pollGap(1, null, 0, 0), 10_000, 'never sooner than 10 s');
-  assert.equal(pollGap(1800, null, 0, 0), 1_800_000, 'cold: every 30 min');
+  assert.equal(pollGap(1800, null, 0, 0), 1_500_000, 'cold: every 25 min, before the server forgets the division (30)');
+  assert.equal(pollGap(1800, null, 0, 0.999), 1_509_990);
   // max-age is relative: the viewer's clock doesn't matter (X-Next-Update-At would be 3 min off here)
   assert.equal(pollGap(60, 1_000_000, 1_180_000, 0), 60_000);
   assert.equal(pollGap(null, 60_000, 0, 0), 60_000, 'without max-age: X-Next-Update-At');
