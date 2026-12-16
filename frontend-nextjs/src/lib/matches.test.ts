@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   localDateKey, isDateKey, addDays, weekend, rangeDates, parseMatchesParams, matchesUrl, parseArea,
   myTeamNumbers, myTeamsAt, searchQuery, myTeamsQuery, eventStatus, nextSession, formatDates,
-  formatDistance, formatPlace, isLeague, roundPosition, type MatchesState,
+  formatDistance, formatPlace, isLeague, roundPosition, searchable, normalizeState, rangeFor, type MatchesState,
 } from './matches.ts';
 
 const base: MatchesState = { range: 'today', date: null, q: '', program: 'all', mine: false };
@@ -63,6 +63,37 @@ test('URL state: defaults left out, and read back the same', () => {
   assert.equal(parseMatchesParams(sp('program=junk')).program, 'all');
 });
 
+test('search text: the API\'s rules, and a link\'s bad q is ignored', () => {
+  assert.ok(searchable('worlds'));
+  assert.ok(searchable('  RE-V5RC-26 '));
+  assert.ok(!searchable('a'));
+  assert.ok(!searchable('-- --'));
+  assert.ok(!searchable('a b'));
+  assert.ok(!searchable('one two three four five six seven'));
+  assert.ok(searchable('one two three four five six'));
+  assert.ok(!searchable('x'.repeat(61)));
+  assert.ok(searchable('x'.repeat(60)));
+  const sp = (s: string) => new URLSearchParams(s);
+  assert.deepEqual(parseMatchesParams(sp('q=a')), base);
+  assert.deepEqual(parseMatchesParams(sp('q=one+two+three+four+five+six+seven')), base);
+  assert.equal(parseMatchesParams(sp('q=%20toronto%20%20cup%20')).q, 'toronto cup');
+});
+
+test('only my teams without teams on this device falls back; the range follows text and my teams', () => {
+  const s = parseMatchesParams(new URLSearchParams('mine=1'));
+  assert.deepEqual(normalizeState(s, false), base);
+  assert.deepEqual(normalizeState(s, true), s);
+  assert.deepEqual(normalizeState({ ...s, range: 'weekend' }, false), { ...base, range: 'weekend' });
+  // starting a search or my teams from Today: any date; ending both from Any date: Today
+  assert.equal(rangeFor(base, { q: 'cup', mine: false }), 'any');
+  assert.equal(rangeFor(base, { q: '', mine: true }), 'any');
+  assert.equal(rangeFor({ ...base, range: 'weekend' }, { q: 'cup', mine: false }), 'weekend');
+  assert.equal(rangeFor({ ...base, range: 'any', q: 'cup' }, { q: 'cups', mine: false }), 'any');
+  assert.equal(rangeFor({ ...base, range: 'any', q: 'cup' }, { q: '', mine: false }), 'today');
+  assert.equal(rangeFor({ ...base, range: 'any', q: 'cup', mine: true }, { q: '', mine: true }), 'any', 'still narrowed by my teams');
+  assert.equal(rangeFor({ ...base, range: 'today', q: 'cup' }, { q: '', mine: false }), 'today');
+});
+
 test('remembered area survives junk', () => {
   assert.equal(parseArea(null), null);
   assert.equal(parseArea('{'), null);
@@ -97,6 +128,9 @@ test('search query: dates, text, teams, program, area, position', () => {
     { date: '2026-12-15', area: 'NA', region: 'Ontario', near: '43.65,-79.38', today: '2026-12-15' });
   assert.deepEqual(q({}, { area: { area: 'all', country: 'Canada', region: null }, offset: 25, facets: true }),
     { date: '2026-12-15', country: 'Canada', today: '2026-12-15', offset: '25', facets: '1' });
+  // never a search the API rejects: mine without teams, or bad text, falls back to today
+  assert.deepEqual(q({ mine: true, range: 'any' }), { date: '2026-12-15', area: 'NA', today: '2026-12-15' });
+  assert.deepEqual(q({ range: 'any', q: 'a' }), { date: '2026-12-15', area: 'NA', today: '2026-12-15' });
   assert.deepEqual(Object.fromEntries(myTeamsQuery('2026-12-15', ['1234A', '4010G'])),
     { from: '2026-12-15', to: '2026-12-28', teams: '1234A,4010G', mine: '1', area: 'all', limit: '50', today: '2026-12-15' });
 });

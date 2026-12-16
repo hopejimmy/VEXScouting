@@ -3,8 +3,10 @@
 // One event in the Matches list. The whole row opens the event (the rankings
 // page for now; the event hub later); my teams' chips open that team at the event.
 
+import { useState } from 'react';
 import Link from 'next/link';
-import { Heart, MapPin, UserCheck, Users } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { Heart, Loader2, MapPin, UserCheck, Users } from 'lucide-react';
 import type { EventRow as Row } from '@/hooks/useEventSearch';
 import { eventStatus, formatDates, formatDistance, formatPlace, isLeague, nextSession } from '@/lib/matches';
 
@@ -13,6 +15,7 @@ const PROGRAM = {
   VEXIQ: { label: 'VEX IQ', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
 } as const;
 const badge = 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
 /** The event's page, with a way back to this list. */
 export function eventHref(e: Row, returnUrl: string, highlightTeam?: string) {
@@ -22,12 +25,69 @@ export function eventHref(e: Row, returnUrl: string, highlightTeam?: string) {
   return `/event-rankings/${e.id}?${p}`;
 }
 
-/** A team at the event: its matches once the event has started, else the event with the team highlighted. */
-function teamHref(e: Row, number: string, started: boolean, returnUrl: string) {
-  if (!started) return eventHref(e, returnUrl, number);
-  const p = new URLSearchParams({ matchType: e.matchType, eventName: e.name, start: e.start, end: e.end });
+/** The team's matches at the event; the page needs the team's division. */
+function matchesHref(e: Row, number: string, division: { id: number; name: string }) {
+  const p = new URLSearchParams({
+    divisionId: String(division.id), divisionName: division.name,
+    matchType: e.matchType, eventName: e.name, start: e.start, end: e.end,
+  });
   if (e.seasonId) p.set('season', String(e.seasonId));
   return `/team/${encodeURIComponent(number)}/event/${e.id}?${p}`;
+}
+
+/**
+ * Which division a team plays in at a multi-division event (the server checks
+ * division rankings, then match lists), or null when unknown.
+ */
+async function resolveDivision(e: Row, number: string): Promise<{ id: number; name: string } | null> {
+  try {
+    const q = new URLSearchParams({
+      divisionIds: e.divisions.map(d => d.id).join(','), divisionNames: e.divisions.map(d => d.name).join(','),
+    });
+    const res = await fetch(`${API_BASE_URL}/api/events/${e.id}/teams/${encodeURIComponent(number)}/division?${q}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data?.divisionId ? { id: Number(data.divisionId), name: data.divisionName || '' } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A chip for one of my teams. Before the event: the event, team highlighted.
+ * Once started: the team's matches, in its division (a multi-division event
+ * looks it up on click; if that fails, the event with the team highlighted).
+ */
+function TeamChip({ e, number, followed, started, returnUrl }: {
+  e: Row; number: string; followed: boolean; started: boolean; returnUrl: string;
+}) {
+  const router = useRouter();
+  const [resolving, setResolving] = useState(false);
+  const fallback = eventHref(e, returnUrl, number);
+  const single = e.divisions?.length === 1 ? e.divisions[0] : null;
+  const href = started && single ? matchesHref(e, number, single) : fallback;
+  const lookUp = started && !single && (e.divisions?.length ?? 0) > 1;
+
+  return (
+    <Link href={href} aria-busy={resolving || undefined}
+      aria-label={`${number}${followed ? ' (my team)' : ' (favorite)'} at ${e.name}`}
+      onClick={lookUp ? async (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;   // new tab: the event page
+        ev.preventDefault();
+        if (resolving) return;
+        setResolving(true);
+        const division = await resolveDivision(e, number);
+        setResolving(false);
+        router.push(division ? matchesHref(e, number, division) : fallback);
+      } : undefined}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold hover:underline ${followed
+        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+        : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
+      {resolving ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        : followed ? <UserCheck className="h-3 w-3" aria-hidden="true" /> : <Heart className="h-3 w-3" aria-hidden="true" />}
+      {number}
+    </Link>
+  );
 }
 
 export function EventRow({ event: e, today, returnUrl, myTeams, followed }: {
@@ -81,21 +141,9 @@ export function EventRow({ event: e, today, returnUrl, myTeams, followed }: {
 
       {ordered.length > 0 && (
         <ul className="relative z-10 mt-2 flex flex-wrap gap-1.5" aria-label="My teams at this event">
-          {ordered.map(n => {
-            const isFollowed = n === followed;
-            return (
-              <li key={n}>
-                <Link href={teamHref(e, n, started, returnUrl)}
-                  aria-label={`${n}${isFollowed ? ' (my team)' : ' (favorite)'} at ${e.name}`}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-semibold hover:underline ${isFollowed
-                    ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                    : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
-                  {isFollowed ? <UserCheck className="h-3 w-3" aria-hidden="true" /> : <Heart className="h-3 w-3" aria-hidden="true" />}
-                  {n}
-                </Link>
-              </li>
-            );
-          })}
+          {ordered.map(n => (
+            <li key={n}><TeamChip e={e} number={n} followed={n === followed} started={started} returnUrl={returnUrl} /></li>
+          ))}
         </ul>
       )}
     </li>

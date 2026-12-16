@@ -28,6 +28,17 @@ export const AREA_KEY = 'vex-matches-area';
 export const NEAR_KEY = 'vex-matches-near';   // '1' = use my position, '0' = don't (the position itself is never stored)
 export const MY_TEAMS_DAYS = 14;
 export const MAX_TEAMS = 100;                  // the API's limit for teams=
+export const MAX_QUERY = 60;                   // the API's limits for q=: characters, words
+export const MAX_WORDS = 6;
+export const MAX_OFFSET = 1000;                // the API's deepest page start
+
+/** Search text the API accepts: at most 60 characters and 6 words, one of them with 2+ letters or digits. */
+export function searchable(text: string): boolean {
+  const t = text.trim().replace(/\s+/g, ' ');
+  if (!t || t.length > MAX_QUERY) return false;
+  const words = t.split(' ');
+  return words.length <= MAX_WORDS && words.some(w => (w.match(/[\p{L}\p{N}]/gu) || []).length >= 2);
+}
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY = 24 * 60 * 60 * 1000;
@@ -69,7 +80,8 @@ export function rangeDates(range: Range, today: string, date: string | null): { 
  * searching text or only my teams (a name search shouldn't stop at today).
  */
 export function parseMatchesParams(sp: URLSearchParams, defaultProgram: ProgramFilter = 'all'): MatchesState {
-  const q = (sp.get('q') || '').slice(0, 100);
+  const raw = (sp.get('q') || '').trim().replace(/\s+/g, ' ');
+  const q = searchable(raw) ? raw : '';   // e.g. a hand-edited link: ignored rather than a failed search
   const mine = sp.get('mine') === '1';
   const r = sp.get('range');
   const date = isDateKey(sp.get('date')) ? sp.get('date') : null;
@@ -80,6 +92,24 @@ export function parseMatchesParams(sp: URLSearchParams, defaultProgram: ProgramF
   const p = sp.get('program');
   const program: ProgramFilter = p === 'VRC' || p === 'VEXIQ' || p === 'all' ? p : defaultProgram;
   return { range, date, q, program, mine };
+}
+
+/**
+ * "Only my teams" needs teams saved on this device (a shared link may have none):
+ * without them it is off, and Any date falls back to Today.
+ */
+export function normalizeState(s: MatchesState, hasTeams: boolean): MatchesState {
+  if (!s.mine || hasTeams) return s;
+  return { ...s, mine: false, range: s.range === 'any' && !s.q.trim() ? 'today' : s.range };
+}
+
+/** The range after a change of search text or "only my teams": a search from Today looks at any date, and back. */
+export function rangeFor(prev: MatchesState, next: { q: string; mine: boolean }): Range {
+  const narrowed = !!next.q.trim() || next.mine;
+  const wasNarrowed = !!prev.q.trim() || prev.mine;
+  if (narrowed && !wasNarrowed && prev.range === 'today') return 'any';
+  if (!narrowed && prev.range === 'any') return 'today';
+  return prev.range;
 }
 
 /** The URL for a state; defaults are left out so links stay short. */
@@ -145,9 +175,11 @@ export function searchQuery(s: MatchesState, o: SearchOptions): URLSearchParams 
     else { sp.set('from', dates.from); sp.set('to', dates.to); }
   }
   const q = s.q.trim().replace(/\s+/g, ' ');
-  if (q) sp.set('q', q);
+  if (q && searchable(q)) sp.set('q', q);
   if (o.teams.length) sp.set('teams', o.teams.join(','));
   if (s.mine && o.teams.length) sp.set('mine', '1');
+  // The API needs a date, text or my teams: never send a search it would reject
+  if (!sp.has('date') && !sp.has('from') && !sp.has('q') && !sp.has('mine')) sp.set('date', o.today);
   if (s.program !== 'all') sp.set('program', s.program);
   placeParams(sp, o.area, !!o.near);
   if (o.near) sp.set('near', `${o.near.lat.toFixed(2)},${o.near.lon.toFixed(2)}`);

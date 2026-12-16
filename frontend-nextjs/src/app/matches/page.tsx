@@ -17,13 +17,12 @@ import { useMyTeam } from '@/contexts/MyTeamContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { MY_TEAM_PROGRAMS } from '@/lib/myTeam';
 import {
-  AREA_KEY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
-  parseArea, parseMatchesParams, searchQuery, type AreaChoice, type MatchesState, type MyTeamRef, type ProgramFilter,
+  AREA_KEY, MAX_QUERY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
+  normalizeState, parseArea, parseMatchesParams, rangeFor, searchable, searchQuery,
+  type AreaChoice, type MatchesState, type MyTeamRef, type ProgramFilter,
 } from '@/lib/matches';
 
 const STRIP_ROWS = 5;
-/** Same rule as the API: a word with at least 2 letters or digits. */
-const searchable = (t: string) => t.split(/\s+/).some(w => (w.match(/[\p{L}\p{N}]/gu) || []).length >= 2);
 const chip = 'rounded-full border px-3 py-1 text-sm font-medium transition';
 const chipOn = 'border-blue-600 bg-blue-600 text-white';
 const chipOff = 'border-gray-300 bg-white text-gray-700 hover:border-blue-400 hover:text-blue-700';
@@ -62,6 +61,11 @@ function MatchesView() {
   useEffect(() => {
     setToday(localDateKey());
     try { setAreaState(parseArea(localStorage.getItem(AREA_KEY))); } catch { /* storage off */ }
+    // A tab left open past midnight: Today moves on when the page is looked at again
+    const refresh = () => { if (document.visibilityState === 'visible') setToday(localDateKey()); };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { document.removeEventListener('visibilitychange', refresh); window.removeEventListener('focus', refresh); };
   }, []);
   const setArea = (a: AreaChoice) => {
     setAreaState(a);
@@ -78,10 +82,18 @@ function MatchesView() {
   const followedPrograms = MY_TEAM_PROGRAMS.filter(p => followedBy[p]);
   const defaultProgram: ProgramFilter = followedPrograms.length === 1 ? followedPrograms[0] : 'all';
 
-  const state = parseMatchesParams(searchParams, defaultProgram);
-  const setState = (next: Partial<MatchesState>) => {
-    router.replace(matchesUrl({ ...state, ...next }, defaultProgram), { scroll: false });
+  const hasTeams = teams.length > 0;
+  const state = normalizeState(parseMatchesParams(searchParams, defaultProgram), hasTeams);
+  /**
+   * Changes the page state (kept in the URL). Starts from the URL as it is now, not
+   * as of this render, so two quick changes (a click while the search box updates)
+   * don't undo each other.
+   */
+  const update = (change: (cur: MatchesState) => Partial<MatchesState>) => {
+    const cur = normalizeState(parseMatchesParams(new URLSearchParams(window.location.search), defaultProgram), hasTeams);
+    router.replace(matchesUrl({ ...cur, ...change(cur) }, defaultProgram), { scroll: false });
   };
+  const setState = (next: Partial<MatchesState>) => update(() => next);
   const returnUrl = `${pathname}${searchParams.toString() ? `?${searchParams}` : ''}`;
 
   // Search box: typed text reaches the URL (and the API) 300 ms after the last key
@@ -94,22 +106,16 @@ function MatchesView() {
     if (state.q !== pushedQ.current) { pushedQ.current = state.q; setText(state.q); }
   }, [state.q]);
   useEffect(() => {
-    const t = debounced.trim();
-    if (t === state.q.trim()) return;
-    if (t && !searchable(t)) return;
+    const t = debounced.trim().replace(/\s+/g, ' ');
+    if (t === state.q) return;
+    if (t && !searchable(t)) return;   // the API's rules: wait for more (or less) text
     pushedQ.current = t;
-    // A new search from Today looks at any date; clearing it from Any date goes back to Today
-    const range = t && !state.q.trim() && state.range === 'today' ? 'any'
-      : !t && state.range === 'any' && !state.mine ? 'today' : state.range;
-    setState({ q: t, range });
+    update(cur => ({ q: t, range: rangeFor(cur, { q: t, mine: cur.mine }) }));
   }, [debounced]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Like a text search: my teams from Today look at any date; turning it off from Any date goes back to Today
-  const mineRange = (on: boolean) => (on ? (state.range === 'today' && !state.q.trim() ? 'any' : state.range)
-    : (state.range === 'any' && !state.q.trim() ? 'today' : state.range));
-
   const near = useNearMe();
-  const ready = !!today && myTeam.loaded;
+  // Wait for a remembered Near me (at most a few seconds) instead of searching twice
+  const ready = !!today && myTeam.loaded && !near.pending;
   const effectiveArea: AreaChoice = area ?? { area: near.position ? 'all' : 'NA', country: null, region: null };
 
   const params = useMemo(() => (ready ? searchQuery(state, {
@@ -136,7 +142,7 @@ function MatchesView() {
       <section aria-label="Find events" className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" aria-hidden="true" />
-          <input type="search" value={text} onChange={(e) => setText(e.target.value)} maxLength={100}
+          <input type="search" value={text} onChange={(e) => setText(e.target.value)} maxLength={MAX_QUERY}
             placeholder="Event name, SKU, city or venue" aria-label="Search events"
             className="h-10 w-full rounded-md border border-gray-300 pl-9 pr-9 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
           {text && (
@@ -180,7 +186,7 @@ function MatchesView() {
           {teams.length > 0 && (
             <label className="inline-flex items-center gap-2 text-sm text-gray-700">
               <input type="checkbox" checked={state.mine} className="h-4 w-4 rounded border-gray-300"
-                onChange={(e) => setState({ mine: e.target.checked, range: mineRange(e.target.checked) })} />
+                onChange={(e) => { const on = e.target.checked; update(cur => ({ mine: on, range: rangeFor(cur, { q: cur.q, mine: on }) })); }} />
               Only events with my teams
             </label>
           )}
@@ -190,12 +196,13 @@ function MatchesView() {
       </section>
 
       <section aria-label="Events" aria-busy={search.isFetching}>
-        {search.isError ? (
+        <h2 className="sr-only">Events</h2>
+        {search.isError && events.length === 0 ? (
           <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            {search.error.message}{' '}
+            {search.error instanceof Error ? search.error.message : 'Could not load events.'}{' '}
             <button type="button" className="font-semibold underline" onClick={() => search.refetch()}>Try again</button>
           </div>
-        ) : search.isLoading ? <ListSkeleton /> : events.length === 0 ? (
+        ) : search.isLoading || (events.length === 0 && search.isPlaceholderData) ? <ListSkeleton /> : events.length === 0 ? (
           <EmptyState state={state} area={effectiveArea} near={!!near.position}
             onAllAreas={() => setArea({ area: 'all', country: null, region: null })}
             onNext14={() => setState({ range: 'next14' })} />
@@ -211,6 +218,7 @@ function MatchesView() {
                 <Button type="button" variant="outline" onClick={() => search.fetchNextPage()} disabled={search.isFetchingNextPage}>
                   {search.isFetchingNextPage ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Load more
                 </Button>
+                {search.isFetchNextPageError && <p className="mt-2 text-sm text-red-700">Couldn&apos;t load more events. Try again.</p>}
                 {total > 100 && <p className="mt-2 text-xs text-gray-500">Narrow by program or area to find an event faster.</p>}
               </div>
             )}

@@ -237,6 +237,7 @@ function slimRow(r) {
     city: loc.city || null, region: loc.region || null, country: loc.country || null, venue: loc.venue || null,
     level: b.level || null, seasonId: b.season?.id ?? null,
     divisionCount: (b.divisions || []).length,
+    divisions: (b.divisions || []).map(d => ({ id: d.id, name: d.name })),   // the team-at-event page needs the division
     long: r.long,
     ...(Array.isArray(b.sessions) && { sessions: b.sessions }),
     ...(r.distance_km != null && { distanceKm: Math.round(Number(r.distance_km) * 10) / 10 }),

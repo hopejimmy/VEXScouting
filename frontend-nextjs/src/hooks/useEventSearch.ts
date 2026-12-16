@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { NEAR_KEY, roundPosition } from '@/lib/matches';
+import { MAX_OFFSET, NEAR_KEY, roundPosition } from '@/lib/matches';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -23,6 +23,7 @@ export interface EventRow {
   level: string | null;
   seasonId: number | null;
   divisionCount: number;
+  divisions: { id: number; name: string }[];
   long: boolean;
   sessions?: string[];
   distanceKm?: number;
@@ -44,14 +45,21 @@ export interface SearchPage {
   facets?: Facets;
 }
 
+export class SearchFailed extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 async function fetchEvents(params: URLSearchParams, signal?: AbortSignal): Promise<SearchPage> {
   const res = await fetch(`${API_BASE_URL}/api/events?${params}`, { signal });
   if (!res.ok) {
     const body = await res.json().catch(() => null);
-    throw new Error(body?.error || 'Could not load events');
+    throw new SearchFailed(body?.error || 'Could not load events', res.status);
   }
   return res.json();
 }
+
+/** Retry once on a network or server error; a rejected search (4xx) would fail the same way again. */
+const retryOnce = (n: number, err: unknown) => n < 1 && !(err instanceof SearchFailed && err.status < 500);
 
 /** One search, a page at a time ("Load more"); facets come with the first page. */
 export function useEventSearch(params: URLSearchParams | null) {
@@ -64,13 +72,14 @@ export function useEventSearch(params: URLSearchParams | null) {
       return fetchEvents(p, signal);
     },
     initialPageParam: 0,
-    getNextPageParam: (last: SearchPage) => last.nextOffset ?? undefined,
+    // The API serves pages starting up to offset 1000; past that, narrow the search instead
+    getNextPageParam: (last: SearchPage) => (last.nextOffset != null && last.nextOffset <= MAX_OFFSET ? last.nextOffset : undefined),
     enabled: !!params,
     placeholderData: keepPreviousData,
     staleTime: 5 * 60 * 1000,     // the list changes only when the hourly sync runs
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
-    retry: (n, err) => n < 1 && !(err instanceof Error && /Narrow|must|at most|needs/i.test(err.message)),
+    retry: retryOnce,
   });
 }
 
@@ -84,6 +93,7 @@ export function useMyTeamsEvents(params: URLSearchParams | null) {
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
     refetchOnWindowFocus: false,
+    retry: retryOnce,
   });
 }
 
@@ -98,6 +108,8 @@ export function useNearMe() {
   const [status, setStatus] = useState<NearStatus>('off');
   const [position, setPosition] = useState<{ lat: number; lon: number } | null>(null);
   const request = useRef(0);   // a late answer to an older request (e.g. turned off meanwhile) is ignored
+  // A remembered Near me is being restored: the page waits for it instead of searching twice
+  const [pending, setPending] = useState(false);
 
   const locate = useCallback((quiet: boolean) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -111,10 +123,12 @@ export function useNearMe() {
         if (id !== request.current) return;
         setPosition(roundPosition(pos.coords.latitude, pos.coords.longitude));
         setStatus('on');
+        setPending(false);
         try { localStorage.setItem(NEAR_KEY, '1'); } catch { /* storage off */ }
       },
       (err) => {
         if (id !== request.current) return;
+        setPending(false);
         setPosition(null);
         if (err.code === err.PERMISSION_DENIED) {
           setStatus(quiet ? 'off' : 'denied');
@@ -131,17 +145,25 @@ export function useNearMe() {
   useEffect(() => {
     let wanted = false;
     try { wanted = localStorage.getItem(NEAR_KEY) === '1'; } catch { /* storage off */ }
-    if (!wanted || !navigator.permissions?.query) return;
+    if (!wanted || !navigator.permissions?.query || !navigator.geolocation) return;
     let cancelled = false;
+    setPending(true);
+    // Never hold the list back for long: search without the position after 4 s
+    const giveUp = setTimeout(() => setPending(false), 4000);
     navigator.permissions.query({ name: 'geolocation' as PermissionName })
-      .then((p) => { if (!cancelled && p.state === 'granted') locate(true); })
-      .catch(() => { /* not supported */ });
-    return () => { cancelled = true; };
+      .then((p) => {
+        if (cancelled) return;
+        if (p.state === 'granted') locate(true);
+        else setPending(false);
+      })
+      .catch(() => setPending(false));
+    return () => { cancelled = true; clearTimeout(giveUp); };
   }, [locate]);
 
   const toggle = useCallback(() => {
     if (status === 'on' || status === 'locating') {
       request.current++;
+      setPending(false);
       setStatus('off');
       setPosition(null);
       try { localStorage.setItem(NEAR_KEY, '0'); } catch { /* storage off */ }
@@ -150,5 +172,5 @@ export function useNearMe() {
     locate(false);
   }, [status, locate]);
 
-  return { status, position: status === 'on' ? position : null, toggle };
+  return { status, position: status === 'on' ? position : null, pending, toggle };
 }

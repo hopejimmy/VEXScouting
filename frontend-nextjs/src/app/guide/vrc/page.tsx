@@ -227,7 +227,7 @@ const guide: Guide = {
   ],
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
-    { q: 'Does Near me track my location?', a: <>No. Your browser asks first; the position is rounded to about 1 km, used only to sort the event list, and never saved. Turn <b>Near me</b> off to stop using it.</> },
+    { q: 'Does Near me track my location?', a: <>No. Your browser asks first; the position is rounded to about 1 km, sent only with the event search to sort the list, and not saved by the site. Turn <b>Near me</b> off to stop using it.</> },
     { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, the team you follow, your compare list and your scouting notes are saved in your browser on this device.</> },
     { q: 'Who can see my scouting notes?', a: <>Only you: they stay in your browser and are never sent to the site. Clearing your browser data removes them, so use <b>Share all notes</b> on the Scouting page now and then to keep a copy.</> },
     { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have. In event rankings they are listed after the teams that have one, by world skills; the notice above the table tells you how many there are.</> },
