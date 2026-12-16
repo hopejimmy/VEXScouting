@@ -129,7 +129,6 @@ export function matchesUrl(s: MatchesState, defaultProgram: ProgramFilter = 'all
   return qs ? `/matches?${qs}` : '/matches';
 }
 
-/** Reads the remembered area; anything unreadable is "not chosen" (null). */
 /** A remembered Near me radius; anything else is the default. */
 export function parseRadius(raw: string | null): number {
   const n = Number(raw);
@@ -141,6 +140,7 @@ export function widerRadius(km: number): number | null {
   return RADII.find(r => r > km) ?? null;
 }
 
+/** Reads the remembered area; anything unreadable is "not chosen" (null). */
 export function parseArea(raw: string | null): AreaChoice | null {
   if (!raw) return null;
   try {
@@ -208,8 +208,11 @@ export function searchQuery(s: MatchesState, o: SearchOptions): URLSearchParams 
   return sp;
 }
 
-/** Whether Near me's radius (and nearest-first order) applies: searches with dates. */
-export const radiusApplies = (s: MatchesState) => s.range !== 'any';
+/**
+ * Whether Near me's radius applies: a dated list without search text or "my teams".
+ * A name or my-teams search finds the event wherever it is (still nearest first with dates).
+ */
+export const radiusApplies = (s: MatchesState) => s.range !== 'any' && !s.q.trim() && !s.mine;
 
 /** Area params: a chosen area always applies; otherwise North America, or everywhere when near me is on. */
 function placeParams(sp: URLSearchParams, area: AreaChoice | null, near: boolean) {

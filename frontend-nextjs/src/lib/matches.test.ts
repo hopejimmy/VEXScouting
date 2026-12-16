@@ -133,6 +133,9 @@ test('search query: dates, text, teams, program, area, position', () => {
   assert.equal(q({ range: 'next14' }, near).within, '250');
   assert.equal(q({ range: 'any', q: 'world champ' }, near).within, undefined);
   assert.equal(q({ range: 'any', mine: true }, { ...near, teams: ['1234A'] }).within, undefined);
+  // ... also with a date range: text or my teams look everywhere (still nearest first)
+  assert.equal(q({ range: 'next14', q: 'signature' }, near).within, undefined);
+  assert.equal(q({ range: 'weekend', mine: true }, { ...near, teams: ['1234A'] }).within, undefined);
   assert.equal(q({}, { radius: 250 }).within, undefined);   // no position, no radius
   assert.deepEqual(q({}, { area: { area: 'all', country: 'Canada', region: null }, offset: 25, facets: true }),
     { date: '2026-12-15', country: 'Canada', today: '2026-12-15', offset: '25', facets: '1' });

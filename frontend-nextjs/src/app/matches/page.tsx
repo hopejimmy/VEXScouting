@@ -239,7 +239,9 @@ function MatchesView() {
           <>
             <p className="mb-3 text-sm text-gray-500" aria-live="polite">
               {total === events.length ? `${total} event${total === 1 ? '' : 's'}` : `Showing ${events.length} of ${total} events`}
-              {near.position && radiusApplies(state) ? ` within ${radius.toLocaleString('en-US')} km, nearest first` : ''}
+              {/* the radius only once the list for it has arrived (the old list stays on screen meanwhile) */}
+              {near.position && radiusApplies(state) && !search.isPlaceholderData ? ` within ${radius.toLocaleString('en-US')} km` : ''}
+              {near.position && state.range !== 'any' ? ', nearest first' : ''}
             </p>
             <ul className={`space-y-3 transition-opacity ${search.isPlaceholderData ? 'opacity-60' : ''}`}>{events.map(row)}</ul>
             {search.hasNextPage && (
