@@ -1,0 +1,185 @@
+// Unit tests for the Live tab's derived state: `npm test`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ROUND, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
+  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollDelay, retryDelay, defaultSegment, winner,
+  type LiveMatch, type LiveRanking,
+} from './live.ts';
+
+const MIN = 60_000;
+const T0 = Date.parse('2026-12-19T15:00:00Z');   // 10:00 at the venue (-05:00)
+const at = (min: number) => new Date(T0 + min * MIN).toISOString();
+
+let nextId = 1;
+/** A VRC match: red 1A 2A vs blue 3A 4A by default. */
+function m(round: number, matchnum: number, o: {
+  at?: number | null; started?: number | null; red?: number; blue?: number; scored?: boolean; instance?: number;
+  redTeams?: string[]; blueTeams?: string[]; sitting?: string[];
+} = {}): LiveMatch {
+  const team = (name: string) => ({ team: { id: name.length, name }, sitting: (o.sitting ?? []).includes(name) });
+  return {
+    id: nextId++, name: `Match ${matchnum}`, round, instance: o.instance ?? 1, matchnum,
+    scheduled: o.at == null ? null : at(o.at), started: o.started == null ? null : at(o.started), field: 'Field 1',
+    scored: o.scored ?? false,
+    alliances: [
+      { color: 'red', score: o.red ?? 0, teams: (o.redTeams ?? ['1A', '2A']).map(team) },
+      { color: 'blue', score: o.blue ?? 0, teams: (o.blueTeams ?? ['3A', '4A']).map(team) },
+    ],
+  };
+}
+const Q = ROUND.qualification;
+const rank = (name: string, r: number, extra: Partial<LiveRanking> = {}): LiveRanking => ({
+  rank: r, team: { id: r, name }, wins: 0, losses: 0, ties: 0, wp: 0, ap: 0, sp: 0, high_score: 0, average_points: 0, total_points: 0, ...extra,
+});
+
+test('isScored: scored flag, or any score above 0 (VEX IQ leaves scored false)', () => {
+  assert.equal(isScored(m(Q, 1)), false);
+  assert.equal(isScored(m(Q, 1, { scored: true })), true, '0-0 but scored');
+  assert.equal(isScored(m(Q, 1, { red: 5 })), true);
+});
+
+test('matchTeams: every team, upper-cased, sitting ones too', () => {
+  assert.deepEqual(matchTeams(m(Q, 1, { redTeams: ['1a', '2A'], blueTeams: ['3A'], sitting: ['3A'] })), ['1A', '2A', '3A']);
+});
+
+test('matchLabel / roundName: short codes, the API name for unknown rounds', () => {
+  assert.equal(matchLabel(m(Q, 12)), 'Q12');
+  assert.equal(matchLabel(m(ROUND.practice, 3)), 'P3');
+  assert.equal(matchLabel(m(ROUND.quarterfinal, 1, { instance: 2 })), 'QF 2-1');
+  assert.equal(matchLabel(m(ROUND.round16, 1, { instance: 4 })), 'R16 4-1');
+  assert.equal(matchLabel(m(ROUND.final, 2)), 'F 1-2');
+  assert.equal(matchLabel(m(ROUND.iqFinal, 3)), 'F3');
+  assert.equal(matchLabel({ ...m(7, 1), name: 'Top 4 #1' }), 'Top 4 #1');
+  assert.equal(roundName(ROUND.iqFinal, 'VEXIQ'), 'Finals');
+  assert.equal(roundName(ROUND.semifinal, 'VRC'), 'Semifinals');
+  assert.equal(roundName(7, 'VRC'), 'Round 7');
+});
+
+test('byOrder: time, then round (practice, quals, R16, QF, SF, F), instance, number; no time last', () => {
+  const a = m(ROUND.semifinal, 1, { at: 60 });
+  const b = m(ROUND.quarterfinal, 2, { at: 60 });
+  const c = m(ROUND.quarterfinal, 1, { at: 60, instance: 2 });
+  const d = m(Q, 5, { at: 0 });
+  const e = m(ROUND.final, 1, { at: null });
+  assert.deepEqual([e, a, c, b, d].sort(byOrder).map(x => x.id), [d.id, b.id, c.id, a.id, e.id]);
+});
+
+test('stageOf: none, qualifications, between, finals, done', () => {
+  assert.equal(stageOf([]), 'none');
+  assert.equal(stageOf([m(ROUND.practice, 1, { at: 0 })]), 'none', 'practice only');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(Q, 2, { at: 5 })]), 'qualifications');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(Q, 2, { at: 5, blue: 1 })]), 'between');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(ROUND.quarterfinal, 1, { at: 60 })]), 'finals');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(ROUND.final, 1, { at: 60, red: 9 })]), 'done');
+  assert.equal(stageOf([m(ROUND.iqFinal, 1, { red: 50, blue: 50 })]), 'done', 'IQ finals with shared scores');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(Q, 2, { at: 5 }), m(ROUND.quarterfinal, 1, { at: 60 })]), 'qualifications',
+    'a final match listed early');
+  assert.equal(stageOf([m(Q, 1, { at: 0, red: 3 }), m(Q, 2, { at: 5 }), m(ROUND.quarterfinal, 1, { at: 60, started: 61 })]), 'finals',
+    'a final round started (a qualification left unscored)');
+});
+
+test('qualProgress: played / total and the next unscored by schedule', () => {
+  const q2 = m(Q, 2, { at: 5 });
+  const p = qualProgress([m(ROUND.practice, 1, { at: -30 }), m(Q, 1, { at: 0, red: 3 }), m(Q, 3, { at: 10 }), q2]);
+  assert.deepEqual([p.played, p.total, p.next?.id], [1, 3, q2.id]);
+  assert.equal(qualProgress([m(Q, 1, { at: 0, red: 1 })]).next, null);
+  const q5 = m(Q, 5, { at: 20 });
+  assert.equal(qualProgress([m(Q, 4, { at: 15, started: 16 }), q5]).next?.id, q5.id, 'the one on the field is not next');
+});
+
+test('nowAndNext: started and unscored is on the field; next 3; last 3 scored, newest first', () => {
+  const now = T0 + 30 * MIN;
+  const played = [0, 5, 10, 15].map((t, i) => m(Q, i + 1, { at: t, started: t, red: 10 + i }));
+  const onField = m(Q, 5, { at: 20, started: 28 });
+  const stale = m(Q, 99, { at: -120, started: -120 });   // started 2.5 h ago, never scored
+  const next = [25, 30, 35, 40].map((t, i) => m(Q, 6 + i, { at: t }));
+  const r = nowAndNext([...played, onField, stale, ...next, m(ROUND.practice, 1, { at: 29, started: 29 })], now);
+  assert.deepEqual(r.onField.map(x => x.id), [onField.id]);
+  assert.deepEqual(r.upNext.map(x => x.matchnum), [6, 7, 8], 'a start long ago without a score is neither');
+  assert.deepEqual(r.justPlayed.map(x => x.matchnum), [4, 3, 2]);
+  const none = nowAndNext(next, now);
+  assert.deepEqual([none.onField.length, none.upNext.length, none.justPlayed.length], [0, 3, 0]);
+});
+
+test('matchesOf: matches of my teams in schedule order, practice left out', () => {
+  const a = m(Q, 2, { at: 10, redTeams: ['9X', '1B'] });
+  const b = m(Q, 1, { at: 0, blueTeams: ['5C', '9X'] });
+  const list = [a, b, m(Q, 3, { at: 20 }), m(ROUND.practice, 1, { at: -10, redTeams: ['9X'] })];
+  assert.deepEqual(matchesOf(list, new Set(['9X'])).map(x => x.id), [b.id, a.id]);
+  assert.deepEqual(matchesOf(list, new Set()), []);
+});
+
+test('timeBlocks: split at gaps over 30 min, untimed last, played only when all scored', () => {
+  const ms = [m(Q, 1, { at: 0, red: 1 }), m(Q, 2, { at: 10, red: 1 }), m(Q, 3, { at: 40, red: 1 }),
+    m(Q, 4, { at: 120 }), m(Q, 5, { at: 125 }), m(ROUND.final, 1, { at: null })];
+  const blocks = timeBlocks(ms);
+  assert.deepEqual(blocks.map(b => b.matches.map(x => x.matchnum)), [[1, 2, 3], [4, 5], [1]]);
+  assert.deepEqual(blocks.map(b => b.played), [true, false, false]);
+  assert.equal(blocks[0].start, T0);
+  assert.equal(blocks[0].end, T0 + 40 * MIN);
+  assert.equal(blocks[2].start, null);
+  assert.deepEqual(timeBlocks([]), []);
+});
+
+test('standings: rank order, quals played / left per team (not sitting), movement', () => {
+  const ms = [
+    m(Q, 1, { at: 0, red: 5, redTeams: ['1A', '2A'], blueTeams: ['3A', '4A'] }),
+    m(Q, 2, { at: 10, redTeams: ['1A', '3A'], blueTeams: ['2A', '4A'], sitting: ['4A'] }),
+    m(ROUND.quarterfinal, 1, { at: 60, red: 9 }),
+  ];
+  const rows = standings([rank('2a', 2), rank('1A', 1)], ms, new Map([['2A', 3]]));
+  assert.deepEqual(rows.map(r => [r.number, r.played, r.left, r.move]), [['1A', 1, 1, 0], ['2A', 1, 1, 3]]);
+  const four = standings([rank('4A', 1)], ms)[0];
+  assert.deepEqual([four.played, four.left], [1, 0], 'sitting out does not count');
+});
+
+test('rankMoves: places gained or lost since the previous ranks; none without previous ranks', () => {
+  const prev = rankMap([rank('1A', 1), rank('2A', 2), rank('3A', 3)]);
+  const moves = rankMoves(prev, [rank('3A', 1), rank('1A', 2), rank('2A', 3), rank('9Z', 4)]);
+  assert.deepEqual([...moves], [['3A', 2], ['1A', -1], ['2A', -1]]);
+  assert.equal(rankMoves(null, [rank('1A', 1)]).size, 0);
+});
+
+test('quietFor: minutes without results while matches are due, else null', () => {
+  const now = T0 + 60 * MIN;
+  // Q3 was due 30 min ago, last result 40 min ago
+  const late = [m(Q, 1, { at: 0, started: 20, red: 3 }), m(Q, 3, { at: 30 })];
+  assert.equal(quietFor(late, now), 30, 'since the first overdue match (later than the last result)');
+  // Recent result: no warning
+  assert.equal(quietFor([m(Q, 1, { at: 0, started: 50, red: 3 }), m(Q, 3, { at: 30 })], now), null);
+  // Due only 10 min ago: not yet
+  assert.equal(quietFor([m(Q, 1, { at: 0, started: 0, red: 3 }), m(Q, 3, { at: 50 })], now), null);
+  // Due 4 h ago (left unplayed at the end of a day): not counted
+  assert.equal(quietFor([m(Q, 3, { at: -240 })], now), null);
+  // Lunch: next match due later, nothing overdue
+  assert.equal(quietFor([m(Q, 1, { at: 0, started: 0, red: 3 }), m(Q, 2, { at: 120 })], now), null);
+  assert.equal(quietFor([], now), null);
+});
+
+test('polls / pollDelay / retryDelay: poll hot and warm at the next update + 0–10 s; Retry-After', () => {
+  assert.deepEqual(['hot', 'warm', 'cold', 'done', undefined].map(t => polls(t as never)), [true, true, false, false, false]);
+  assert.equal(pollDelay(null, 0), null);
+  assert.equal(pollDelay(60_000, 0, 0), 60_000);
+  assert.equal(pollDelay(60_000, 0, 0.999), 69_990);
+  assert.equal(pollDelay(1_000, 0, 0), 10_000, 'never sooner than 10 s');
+  assert.equal(pollDelay(-5_000, 0, 0.5), 15_000, 'an update already due');
+  assert.equal(retryDelay(5, 0), 5_000);
+  assert.equal(retryDelay(300, 0.5), 301_500);
+  assert.equal(retryDelay(0, 0), 5_000, 'at least 5 s');
+  assert.equal(retryDelay(null, 0), 30_000);
+  assert.equal(retryDelay(NaN, 0), 30_000);
+});
+
+test('defaultSegment: final rounds once they exist', () => {
+  assert.deepEqual((['none', 'qualifications', 'between', 'finals', 'done'] as const).map(defaultSegment),
+    ['quals', 'quals', 'quals', 'finals', 'finals']);
+});
+
+test('winner: VRC by score, tie, none before a score or in VEX IQ', () => {
+  assert.equal(winner(m(Q, 1, { red: 5, blue: 3 }), 'VRC'), 'red');
+  assert.equal(winner(m(Q, 1, { red: 5, blue: 8 }), 'VRC'), 'blue');
+  assert.equal(winner(m(Q, 1, { red: 4, blue: 4 }), 'VRC'), 'tie');
+  assert.equal(winner(m(Q, 1), 'VRC'), null);
+  assert.equal(winner(m(Q, 1, { red: 50, blue: 50 }), 'VEXIQ'), null);
+});
