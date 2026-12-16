@@ -54,6 +54,8 @@ const guide: Guide = {
           </p>
           <p>
             The <b>heart</b> adds the team to your Favorites; the <b>compare</b> icon next to it adds it to your comparison list.
+            <b>Follow</b> makes it <i>your</i> VRC team: it shows as <b>My team</b> at the top of the My Teams menu. You follow one team per program;
+            following another replaces it, and clicking <b>Following</b> stops. If the team isn&apos;t a favorite yet, you&apos;re asked once whether to add it.
           </p>
         </>
       ),
@@ -207,7 +209,7 @@ const guide: Guide = {
   ],
   faq: [
     { q: 'Where does the data come from?', a: <>Teams, events, matches and awards come from the official VEX data at events.vex.com. Skills rankings are refreshed every day; event team lists and results are kept up to date in the background.</> },
-    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, your compare list and your scouting notes are saved in your browser on this device.</> },
+    { q: 'Do I need an account?', a: <>No. Everything in this guide works without signing in. Favorites, the team you follow, your compare list and your scouting notes are saved in your browser on this device.</> },
     { q: 'Who can see my scouting notes?', a: <>Only you: they stay in your browser and are never sent to the site. Clearing your browser data removes them, so use <b>Share all notes</b> on the Scouting page now and then to keep a copy.</> },
     { q: 'Why does a team have no strength score?', a: <>The score needs processed match results from this season. Teams that haven&apos;t played yet, or whose events haven&apos;t been processed, show no score until they have. In event rankings they are listed after the teams that have one, by world skills; the notice above the table tells you how many there are.</> },
   ],

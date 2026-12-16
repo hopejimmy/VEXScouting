@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
+import { FollowButton } from '@/components/team/FollowButton';
 import type { Team } from '@/types/skills';
 import { useTeam } from '@/hooks/useTeam';
 import { useTeamEvents } from '@/hooks/useTeamEvents';
@@ -231,7 +232,7 @@ export default function TeamDetailPage() {
                 </div>
               </div>
               <div className="flex flex-col items-end space-y-2">
-                <div className="flex items-center space-x-4">
+                <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
                   <RankBadge
                     rank={team.rank}
                     grade={team.grade}
@@ -398,6 +399,7 @@ function TeamActions({ team }: { team: Team }) {
       >
         <GitCompare className="h-5 w-5" />
       </Button>
+      <FollowButton key={`${team.teamNumber}::${team.matchType}`} team={team} />
     </div>
   );
 }
