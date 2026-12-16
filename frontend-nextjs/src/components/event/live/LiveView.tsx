@@ -14,7 +14,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
-  ROUND, byOrder, clock, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
+  ROUND, byOrder, clock, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
   localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
@@ -274,7 +274,7 @@ function MatchCard({ title, matches, program, marks, onField = false, testId }: 
       <CardContent className="p-4">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">{title}</h3>
         {matches.length
-          ? <div className="divide-y divide-gray-100">{matches.map(m => <MatchRow key={m.id} match={m} program={program} marks={marks} onField={onField} compact />)}</div>
+          ? <div className="divide-y divide-gray-100">{matches.map(m => <MatchRow key={matchKey(m)} match={m} program={program} marks={marks} onField={onField} compact />)}</div>
           : <p className="py-2 text-sm text-gray-500">–</p>}
       </CardContent>
     </Card>
@@ -289,7 +289,7 @@ function MyMatches({ matches, program, marks }: { matches: LiveMatch[]; program:
   return (
     <div>
       {upcoming.length
-        ? <div className="divide-y divide-gray-100">{upcoming.map(m => <MatchRow key={m.id} match={m} program={program} marks={marks} />)}</div>
+        ? <div className="divide-y divide-gray-100">{upcoming.map(m => <MatchRow key={matchKey(m)} match={m} program={program} marks={marks} />)}</div>
         : <p className="py-1 text-sm text-gray-600">No qualification matches left.</p>}
       {played.length > 0 && (
         <>
@@ -298,7 +298,7 @@ function MyMatches({ matches, program, marks }: { matches: LiveMatch[]; program:
             {showPlayed ? <ChevronDown className="h-4 w-4" aria-hidden="true" /> : <ChevronRight className="h-4 w-4" aria-hidden="true" />}
             Played ({played.length})
           </button>
-          {showPlayed && <div className="divide-y divide-gray-100">{played.map(m => <MatchRow key={m.id} match={m} program={program} marks={marks} />)}</div>}
+          {showPlayed && <div className="divide-y divide-gray-100">{played.map(m => <MatchRow key={matchKey(m)} match={m} program={program} marks={marks} />)}</div>}
         </>
       )}
     </div>
@@ -370,7 +370,7 @@ function Schedule({ matches, program, marks, myTeams }: {
                 </button>
                 {isOpen && (
                   <div className="divide-y divide-gray-100 px-2 sm:px-3">
-                    {b.matches.map(m => <MatchRow key={m.id} match={m} program={program} marks={marks} />)}
+                    {b.matches.map(m => <MatchRow key={matchKey(m)} match={m} program={program} marks={marks} />)}
                   </div>
                 )}
               </section>
@@ -398,7 +398,7 @@ function FinalRounds({ matches, program, marks }: { matches: LiveMatch[]; progra
           <CardContent className="p-4">
             <h3 className="text-sm font-semibold text-gray-900">{roundName(r, program)}</h3>
             <div className="divide-y divide-gray-100">
-              {finals.filter(m => m.round === r).sort(byOrder).map(m => <MatchRow key={m.id} match={m} program={program} marks={marks} />)}
+              {finals.filter(m => m.round === r).sort(byOrder).map(m => <MatchRow key={matchKey(m)} match={m} program={program} marks={marks} />)}
             </div>
           </CardContent>
         </Card>

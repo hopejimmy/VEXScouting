@@ -120,6 +120,10 @@ test('timeBlocks: split at gaps over 30 min, untimed last, played only when all 
   assert.equal(blocks[0].end, T0 + 40 * MIN);
   assert.equal(blocks[2].start, null);
   assert.deepEqual(timeBlocks([]), []);
+  // Keys survive RobotEvents re-creating every match (new IDs) with a result upload
+  const again = timeBlocks(ms.map(x => ({ ...x, id: x.id + 1000 })));
+  assert.deepEqual(again.map(b => b.key), blocks.map(b => b.key));
+  assert.deepEqual(blocks.map(b => b.key), ['2-1-1', '2-1-4', '5-1-1']);
 });
 
 test('standings: rank order, quals played / left per team (not sitting), movement', () => {

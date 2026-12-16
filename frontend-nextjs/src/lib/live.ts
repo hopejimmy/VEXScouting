@@ -72,6 +72,13 @@ export const isQualification = (m: LiveMatch) => m.round === ROUND.qualification
 /** Eliminations (VRC) or finals (VEX IQ): any round that is neither practice nor qualification. */
 export const isFinalRound = (m: LiveMatch) => !isPractice(m) && !isQualification(m);
 
+/**
+ * A match's stable key: round-instance-number. RobotEvents' match IDs are not
+ * stable: some events get every match re-created (new IDs) with each result
+ * upload, so IDs are only used within one answer.
+ */
+export const matchKey = (m: LiveMatch) => `${m.round}-${m.instance}-${m.matchnum}`;
+
 /** Upper-cased team numbers in a match (sitting teams too: they are on the alliance). */
 export function matchTeams(m: LiveMatch): string[] {
   return m.alliances.flatMap(a => a.teams.map(t => (t.team?.name ?? '').toUpperCase())).filter(Boolean);
@@ -205,7 +212,7 @@ export function timeBlocks(matches: readonly LiveMatch[]): TimeBlock[] {
     const t = time(m.scheduled);
     const gap = cur && (t == null ? cur.end != null : cur.end == null || t - cur.end > BLOCK_GAP);
     if (!cur || gap) {
-      cur = { key: `${m.id}`, start: t, end: t, matches: [], played: true };
+      cur = { key: matchKey(m), start: t, end: t, matches: [], played: true };
       blocks.push(cur);
     }
     cur.matches.push(m);
