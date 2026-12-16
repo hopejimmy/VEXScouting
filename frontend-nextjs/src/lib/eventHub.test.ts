@@ -63,6 +63,9 @@ test('hubFollowed: the pick here, else my team if it attends, else my only favor
     'my team is not here: the one favorite that is');
   assert.equal(hubFollowed({ pick: undefined, def: A, favorites: [B, C], attending: notA }), null, 'two favorites here: no guess');
   assert.equal(hubFollowed({ pick: undefined, def: null, favorites: [], attending: notA }), null);
+  assert.equal(hubFollowed({ pick: undefined, def: null, favorites: [C], attending: notA, guessFavorite: false }), null,
+    'my pick here was unfollowed: no favorite guessed');
+  assert.deepEqual(hubFollowed({ pick: undefined, def: B, favorites: [C], attending: notA, guessFavorite: false }), B, 'my team still applies');
 });
 
 test('myTeamsHere: followed first, then favorites attending by number, no duplicates', () => {

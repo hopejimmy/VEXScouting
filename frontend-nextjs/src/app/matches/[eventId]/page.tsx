@@ -113,11 +113,12 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
   // Who is followed here, and which team the page shows (a shared link may name another)
   const entry = myTeam.store.byEvent[eventId];
-  const pick = entry && entry.program === program ? entry.team : undefined;
+  const cleared = !!entry && entry.program === program && !!entry.cleared;   // my pick here was unfollowed
+  const pick = entry && entry.program === program && !cleared ? entry.team : undefined;
   const programTeam = myTeam.store.default[program] ?? null;
   const favs = useMemo(() => favorites.filter(f => f.matchType === program)
     .map(f => ({ number: f.teamNumber.toUpperCase(), name: f.teamName ?? '' })), [favorites, program]);
-  const followed = hubFollowed({ pick, def: programTeam, favorites: favs, attending });
+  const followed = hubFollowed({ pick, def: programTeam, favorites: favs, attending, guessFavorite: !cleared });
   // Names from the event's list where the stored one is empty (a team followed by number only)
   const mine = myTeamsHere(followed, favs, attending).map(t => (t.name ? t : { ...t, name: teamRow(t.number)?.teamName ?? '' }));
   const viewed = params.team ?? followed?.number ?? null;

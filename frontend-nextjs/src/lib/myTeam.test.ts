@@ -71,15 +71,43 @@ test('stop following on the team page: no one is followed where that team was pi
   const before = s;
   s = follow(s, 'VRC', null);
   assert.equal(followedTeam(s, 'VRC'), null);
-  assert.equal(followedTeam(s, 'VRC', 200), null, 'no one at 200 any more');
-  assert.equal(s.byEvent['200'].team, null, 'kept as a "no one" pick');
-  assert.equal(s.byEvent['300'].team, null);
+  assert.equal(followedTeam(s, 'VRC', 200), null, 'A is not followed at 200 any more (no default left either)');
+  assert.deepEqual(s.byEvent['200'], { program: 'VRC', team: null, at: before.byEvent['200'].at, cleared: true }, 'marked, not a choice of "no one"');
+  assert.equal(s.byEvent['300'].cleared, true);
   assert.deepEqual(followedTeam(s, 'VRC', 100), B, 'a pick of another team stays');
   assert.equal(followedTeam(s, 'VRC', 400), null);
   assert.ok(s.byEvent['400'], '"no one" at an event stays a choice');
   assert.equal(followedTeam(s, 'VEXIQ', 500)?.number, '1234A', 'the other program keeps its pick');
   assert.equal(before.byEvent['200']?.team?.number, '1234A', 'the old store is not changed');
   assert.equal(follow(s, 'VRC', null), s, 'nothing followed: no change');
+});
+
+test('after unfollowing, my team applies again at those events; a pick there is a normal pick again', () => {
+  let s = follow(emptyStore(), 'VRC', A, 100);
+  s = follow(s, 'VRC', null);                         // unfollow on the team page
+  s = follow(s, 'VRC', A);                            // and follow it again
+  assert.deepEqual(followedTeam(s, 'VRC', 100), A, 'the cleared pick doesn\'t block my team');
+  s = follow(s, 'VRC', B);
+  assert.deepEqual(followedTeam(s, 'VRC', 100), B, 'nor another team');
+  s = follow(s, 'VRC', null, 100);                    // "no one" chosen at the event
+  assert.equal(followedTeam(s, 'VRC', 100), null);
+  assert.equal(s.byEvent['100'].cleared, undefined, 'a real choice now');
+  const t = follow(follow(emptyStore(), 'VRC', A, 100), 'VRC', null);
+  assert.equal(follow(t, 'VRC', A, 100).byEvent['100'].team?.number, '1234A', 'picking A there again works');
+  assert.equal(follow(t, 'VRC', A, 100).byEvent['100'].cleared, undefined);
+});
+
+test('parseStore keeps the cleared mark only on an empty pick', () => {
+  const s = parseStore(JSON.stringify({ byEvent: {
+    1: { program: 'VRC', team: null, at: 1, cleared: true },
+    2: { program: 'VRC', team: A, at: 2, cleared: true },
+    3: { program: 'VRC', team: null, at: 3, cleared: 'yes' },
+  } }));
+  assert.equal(s.byEvent['1'].cleared, true);
+  assert.equal(s.byEvent['2'].cleared, undefined);
+  assert.equal(s.byEvent['3'].cleared, undefined);
+  const round = follow(follow(emptyStore(), 'VRC', A, 5), 'VRC', null);
+  assert.deepEqual(parseStore(JSON.stringify(round)), round);
 });
 
 test('following another team on the team page leaves event picks alone', () => {

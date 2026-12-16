@@ -27,6 +27,12 @@ export interface EventPick {
   program: MyTeamProgram;
   team: FollowedTeam | null;
   at: number;   // higher = picked more recently
+  /**
+   * The team picked here was unfollowed on the team page: no pick any more
+   * (the program's team applies again), but the event page doesn't guess a
+   * favorite here either. Always with team null.
+   */
+  cleared?: true;
 }
 
 export interface MyTeamStore {
@@ -85,7 +91,8 @@ export function parseStore(raw: string | null): MyTeamStore {
       if (!EVENT_ID.test(id) || !v || typeof v !== 'object' || !isProgram((v as EventPick).program)) continue;
       const pick = v as Record<string, unknown>;
       const at = typeof pick.at === 'number' && Number.isFinite(pick.at) ? pick.at : 0;
-      s.byEvent[id] = { program: pick.program as MyTeamProgram, team: cleanTeam(pick.team), at };
+      const team = cleanTeam(pick.team);
+      s.byEvent[id] = { program: pick.program as MyTeamProgram, team, at, ...(pick.cleared === true && !team ? { cleared: true as const } : {}) };
     }
     s.byEvent = trimEvents(s.byEvent);
   }
@@ -103,7 +110,7 @@ export function parseStore(raw: string | null): MyTeamStore {
 export function followedTeam(s: MyTeamStore, program: MyTeamProgram, eventId?: string | number): FollowedTeam | null {
   if (eventId !== undefined) {
     const pick = s.byEvent[String(eventId)];
-    if (pick && pick.program === program) return pick.team;
+    if (pick && pick.program === program && !pick.cleared) return pick.team;
   }
   return s.default[program] ?? null;
 }
@@ -117,9 +124,9 @@ const sameTeam = (a: FollowedTeam | null | undefined, b: FollowedTeam | null | u
  * too (the last pick is followed at the next event). Returns the same store
  * when nothing changes.
  *
- * Stop following without an event (the team page) means everywhere: at the
- * events where that team was picked, no one is followed any more (kept as a
- * "no one" pick, so the event page doesn't follow it again as a favorite). Following another
+ * Stop following without an event (the team page) means everywhere: the
+ * events where that team was picked lose that pick (marked `cleared`, so the
+ * program's team applies there again but no favorite is guessed instead). Following another
  * team without an event leaves event picks alone (a choice made at an event
  * stays; the event's switcher changes it).
  */
@@ -132,7 +139,7 @@ export function follow(s: MyTeamStore, program: MyTeamProgram, team: FollowedTea
     const def = { ...s.default };
     delete def[program];
     const byEvent = Object.fromEntries(Object.entries(s.byEvent).map(([id, p]) =>
-      [id, p.program === program && p.team?.number === old.number ? { ...p, team: null } : p]));
+      [id, p.program === program && p.team?.number === old.number ? { program: p.program, team: null, at: p.at, cleared: true as const } : p]));
     return { ...s, default: def, byEvent };
   }
   let next = s;
@@ -142,7 +149,7 @@ export function follow(s: MyTeamStore, program: MyTeamProgram, team: FollowedTea
     const cur = s.byEvent[id];
     const maxAt = Math.max(0, ...Object.values(s.byEvent).map(p => p.at));
     const isLatest = cur && cur.at === maxAt;
-    if (!(cur && cur.program === program && sameTeam(cur.team, t) && isLatest)) {
+    if (!(cur && cur.program === program && !cur.cleared && sameTeam(cur.team, t) && isLatest)) {
       next = { ...next, byEvent: trimEvents({ ...s.byEvent, [id]: { program, team: t, at: maxAt + 1 } }) };
     }
     if (!t) return next;

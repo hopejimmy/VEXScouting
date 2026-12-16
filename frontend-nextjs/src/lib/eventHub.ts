@@ -83,6 +83,8 @@ export interface HubFollowInput {
   favorites: FollowedTeam[];
   /** Upper-cased numbers of the event's teams; null while unknown (loading or failed) */
   attending: ReadonlySet<string> | null;
+  /** False where my pick here was unfollowed: no favorite is guessed then */
+  guessFavorite?: boolean;
 }
 
 /**
@@ -91,10 +93,11 @@ export interface HubFollowInput {
  * attends. While the event's teams are unknown, the program's team.
  * Nothing is saved by this: only a pick in the hub's switcher is.
  */
-export function hubFollowed({ pick, def, favorites, attending }: HubFollowInput): FollowedTeam | null {
+export function hubFollowed({ pick, def, favorites, attending, guessFavorite = true }: HubFollowInput): FollowedTeam | null {
   if (pick !== undefined) return pick;
   if (!attending) return def;
   if (def && attending.has(def.number)) return def;
+  if (!guessFavorite) return null;
   const here = favorites.filter(f => attending.has(f.number.toUpperCase()));
   return here.length === 1 ? { number: here[0].number.toUpperCase(), name: here[0].name } : null;
 }

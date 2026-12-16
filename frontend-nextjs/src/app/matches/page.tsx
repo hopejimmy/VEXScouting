@@ -88,6 +88,7 @@ function MatchesView() {
   ], [followedBy.VRC, followedBy.VEXIQ, favorites]);   // eslint-disable-line react-hooks/exhaustive-deps
   const teams = useMemo(() => myTeamNumbers(mine), [mine]);
   const followedPrograms = MY_TEAM_PROGRAMS.filter(p => followedBy[p]);
+  const favoriteKeys = useMemo(() => new Set(favorites.map(f => `${f.teamNumber.toUpperCase()}::${f.matchType}`)), [favorites]);
   const defaultProgram: ProgramFilter = followedPrograms.length === 1 ? followedPrograms[0] : 'all';
 
   const hasTeams = teams.length > 0;
@@ -153,11 +154,14 @@ function MatchesView() {
   const events = pages.flatMap(p => p.events);
   const total = pages[0]?.total ?? 0;
   const facets = pages[0]?.facets;
-  const row = (e: Row) => (
-    <EventRow key={e.id} event={e} today={today!} returnUrl={returnUrl}
-      myTeams={myTeamsAt(e, mine)}
-      followed={isProgram(e.matchType) ? myTeam.followed(e.matchType, e.id)?.number ?? null : null} />
-  );
+  // Chips at an event: the team followed there (my team, or the one picked there) and favorites
+  const row = (e: Row) => {
+    const here = isProgram(e.matchType) ? myTeam.followed(e.matchType, e.id)?.number ?? null : null;
+    const picked = here !== null && myTeam.store.byEvent[String(e.id)]?.team?.number === here;
+    const teams = myTeamsAt(e, mine).filter(n => n.toUpperCase() === here || favoriteKeys.has(`${n.toUpperCase()}::${e.matchType}`));
+    if (picked && !teams.some(n => n.toUpperCase() === here)) teams.unshift(here);   // picked there, so it attends
+    return <EventRow key={e.id} event={e} today={today!} returnUrl={returnUrl} myTeams={teams} followed={here} />;
+  };
 
   return (
     <div className="space-y-6">
