@@ -3,7 +3,7 @@
 // One event in the Matches list. The whole row opens the event (the rankings
 // page for now; the event hub later); my teams' chips open that team at the event.
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Heart, Loader2, MapPin, UserCheck, Users } from 'lucide-react';
@@ -39,12 +39,12 @@ function matchesHref(e: Row, number: string, division: { id: number; name: strin
  * Which division a team plays in at a multi-division event (the server checks
  * division rankings, then match lists), or null when unknown.
  */
-async function resolveDivision(e: Row, number: string): Promise<{ id: number; name: string } | null> {
+async function resolveDivision(e: Row, number: string, signal: AbortSignal): Promise<{ id: number; name: string } | null> {
   try {
     const q = new URLSearchParams({
       divisionIds: e.divisions.map(d => d.id).join(','), divisionNames: e.divisions.map(d => d.name).join(','),
     });
-    const res = await fetch(`${API_BASE_URL}/api/events/${e.id}/teams/${encodeURIComponent(number)}/division?${q}`);
+    const res = await fetch(`${API_BASE_URL}/api/events/${e.id}/teams/${encodeURIComponent(number)}/division?${q}`, { signal });
     if (!res.ok) return null;
     const data = await res.json();
     return data?.divisionId ? { id: Number(data.divisionId), name: data.divisionName || '' } : null;
@@ -63,6 +63,9 @@ function TeamChip({ e, number, followed, started, returnUrl }: {
 }) {
   const router = useRouter();
   const [resolving, setResolving] = useState(false);
+  const lookup = useRef<AbortController | null>(null);
+  // Left the page (unmounted): cancel, and don't navigate when the answer comes
+  useEffect(() => () => { lookup.current?.abort(); lookup.current = null; }, []);
   const fallback = eventHref(e, returnUrl, number);
   const single = e.divisions?.length === 1 ? e.divisions[0] : null;
   const href = started && single ? matchesHref(e, number, single) : fallback;
@@ -72,11 +75,17 @@ function TeamChip({ e, number, followed, started, returnUrl }: {
     <Link href={href} aria-busy={resolving || undefined}
       aria-label={`${number}${followed ? ' (my team)' : ' (favorite)'} at ${e.name}`}
       onClick={lookUp ? async (ev) => {
-        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button !== 0) return;   // new tab: the event page
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;   // browser default: the event page
         ev.preventDefault();
         if (resolving) return;
         setResolving(true);
-        const division = await resolveDivision(e, number);
+        const ctrl = new AbortController();
+        lookup.current = ctrl;
+        const timer = setTimeout(() => ctrl.abort(), 5000);   // a big event can be slow: then the event page
+        const division = await resolveDivision(e, number, ctrl.signal);
+        clearTimeout(timer);
+        if (lookup.current !== ctrl) return;   // unmounted meanwhile (a timeout still navigates, to the event page)
+        lookup.current = null;
         setResolving(false);
         router.push(division ? matchesHref(e, number, division) : fallback);
       } : undefined}

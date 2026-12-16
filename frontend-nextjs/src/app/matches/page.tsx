@@ -85,13 +85,25 @@ function MatchesView() {
   const hasTeams = teams.length > 0;
   const state = normalizeState(parseMatchesParams(searchParams, defaultProgram), hasTeams);
   /**
-   * Changes the page state (kept in the URL). Starts from the URL as it is now, not
-   * as of this render, so two quick changes (a click while the search box updates)
-   * don't undo each other.
+   * Changes the page state (kept in the URL). Builds on the latest requested URL,
+   * not this render's, so two quick changes (a click while the search box updates,
+   * before the first navigation commits) don't undo each other.
    */
+  const requested = useRef<string | null>(null);   // query of a URL change not committed yet
+  useEffect(() => {
+    if (requested.current === searchParams.toString()) requested.current = null;
+  }, [searchParams]);
+  useEffect(() => {
+    const reset = () => { requested.current = null; };   // back / forward: the URL wins
+    window.addEventListener('popstate', reset);
+    return () => window.removeEventListener('popstate', reset);
+  }, []);
   const update = (change: (cur: MatchesState) => Partial<MatchesState>) => {
-    const cur = normalizeState(parseMatchesParams(new URLSearchParams(window.location.search), defaultProgram), hasTeams);
-    router.replace(matchesUrl({ ...cur, ...change(cur) }, defaultProgram), { scroll: false });
+    const base = requested.current ?? window.location.search;
+    const cur = normalizeState(parseMatchesParams(new URLSearchParams(base), defaultProgram), hasTeams);
+    const url = matchesUrl({ ...cur, ...change(cur) }, defaultProgram);
+    requested.current = url.split('?')[1] ?? '';
+    router.replace(url, { scroll: false });
   };
   const setState = (next: Partial<MatchesState>) => update(() => next);
   const returnUrl = `${pathname}${searchParams.toString() ? `?${searchParams}` : ''}`;
