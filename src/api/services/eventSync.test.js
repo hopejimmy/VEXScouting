@@ -89,7 +89,7 @@ after(async () => { if (pool) await pool.end(); });
 
 const rows = async (sql, params) => (await pool.query(sql, params)).rows;
 
-async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null } = {}) {
+async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null, liveMatches = null } = {}) {
   for (const t of ['re_cache', 're_events', 're_event_teams', 're_event_awards', 're_sync_seasons']) {
     await pool.query(`DROP TABLE IF EXISTS ${t}`);
   }
@@ -99,7 +99,7 @@ async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onRes
   client.attachPool(pool);
   await client.ensureSchema();
   const data = createReData(client);
-  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults });
+  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults, liveMatches });
   await sync.ensureSchema();
   return { client, data, sync };
 }
@@ -181,6 +181,39 @@ test('onResults gets every synced event\'s matches, all divisions; a failing hoo
   ]);
   const [r] = await rows('SELECT final_at IS NOT NULL AS final, last_error FROM re_events WHERE id = 1001');
   assert.deepEqual(r, { final: true, last_error: null });
+});
+
+test('a live division the live results just refreshed is not fetched; its matches count as synced', { skip }, async () => {
+  const asked = [];
+  const seen = {};
+  const liveCopy = [{ id: 7, name: 'Q1', scored: false, alliances: [{ color: 'red', score: 30 }, { color: 'blue', score: 20 }] }];
+  const { sync } = await setup({
+    // Live has 1002 division 1, and (ignored: final sync) the finished 1001
+    liveMatches: (eventId, divisionId) => {
+      asked.push(`${eventId}:${divisionId}`);
+      return (eventId === 1002 && divisionId === 1) || eventId === 1001 ? liveCopy : null;
+    },
+    onResults: async (ev, program, matches) => { seen[ev.id] = matches.map(m => m.id); },
+  });
+  const summary = await sync.tick();
+  assert.equal(summary.liveReused, 1);
+  assert.deepEqual(asked.sort(), ['1002:1', '1002:2'], 'asked only for the live event\'s divisions');
+  assert.ok(!calls.some(c => c.startsWith('/events/1002/divisions/1/')), 'division 1 not fetched');
+  assert.ok(calls.includes('/events/1002/divisions/2/matches'), 'division 2 fetched');
+  assert.ok(calls.includes('/events/1001/divisions/1/matches'), 'the finished event\'s final sync fetches');
+  assert.deepEqual(seen[1002], [7, 1002002], 'live copy + fetched division');
+  assert.deepEqual(seen[1001], [1001001]);
+  const [r] = await rows('SELECT results_synced_at IS NOT NULL AS synced, scored_matches FROM re_events WHERE id = 1002');
+  assert.deepEqual(r, { synced: true, scored_matches: 1 });
+});
+
+test('a live copy that cannot be read is fetched instead; the event syncs normally', { skip }, async () => {
+  const { sync } = await setup({ liveMatches: () => { throw new Error('bad gzip'); } });
+  const summary = await sync.tick();
+  assert.deepEqual([summary.errors, summary.liveReused], [0, 0]);
+  assert.ok(calls.includes('/events/1002/divisions/1/matches'));
+  const [r] = await rows('SELECT results_synced_at IS NOT NULL AS synced, last_error FROM re_events WHERE id = 1002');
+  assert.deepEqual(r, { synced: true, last_error: null });
 });
 
 test('later rounds: nothing is due right away; only what went stale is fetched again', { skip }, async () => {

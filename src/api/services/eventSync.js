@@ -28,6 +28,13 @@
 // all its matches (every division), e.g. to compute team ratings from them.
 // A failure there is logged and does not fail the sync.
 //
+// A live event's division that the live results (live.js) asked RobotEvents
+// about in the last few minutes is not fetched again: `liveMatches(eventId,
+// divisionId)` gives its matches (or null), which count as the results sync of
+// that division (scored count, onResults). The live path already stored those
+// matches for the pages, and refreshes rankings itself when qualification
+// results change, so the division's rankings aren't fetched either.
+//
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
@@ -120,7 +127,7 @@ const DUE_EVENTS_SQL = `
  * @param currentSeasons  async () => ({ VRC: seasonId|null, VEXIQ: seasonId|null })
  * @param budget          background API calls per tick
  */
-export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null }) {
+export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null, liveMatches = null }) {
   const state = { enabled: false, running: false, lastTick: null, ticks: 0 };
   let timer = null;
 
@@ -264,13 +271,23 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
   }
 
   /** Sync the due parts of one event (a row of DUE_EVENTS_SQL). */
-  async function syncEvent(row) {
+  async function syncEvent(row, summary = null) {
     const ev = row.body;
     try {
       if (row.teams_due) await storeTeams(ev.id, row.program, await data.refreshEventTeams(ev));
       if (row.results_due) {
         let matches = [];
-        for (const d of ev.divisions || []) matches = matches.concat((await data.refreshDivisionResults(ev, d.id)).matches);
+        for (const d of ev.divisions || []) {
+          // The final sync of a finished event always fetches (its results are kept for good)
+          let recent = null;
+          try {
+            recent = row.phase === 'live' && liveMatches ? liveMatches(ev.id, d.id) : null;
+          } catch (err) {
+            console.warn(`[event-sync] event ${ev.id} division ${d.id}: live copy unreadable, fetching: ${err.message}`);
+          }
+          if (recent && summary) summary.liveReused++;
+          matches = matches.concat(recent ?? (await data.refreshDivisionResults(ev, d.id)).matches);
+        }
         await pool.query('UPDATE re_events SET results_synced_at = now(), scored_matches = $2 WHERE id = $1',
           [ev.id, countScored(matches)]);
         if (onResults) {
@@ -316,7 +333,7 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     const startCalls = client.stats().backgroundCalls;
     const used = () => client.stats().backgroundCalls - startCalls;
     const summary = { startedAt: new Date().toISOString(), finishedAt: null, calls: 0,
-      lists: 0, listErrors: 0, events: 0, errors: 0, stoppedBy: 'done', error: null };
+      lists: 0, listErrors: 0, events: 0, errors: 0, liveReused: 0, stoppedBy: 'done', error: null };
     try {
       const current = await currentSeasons();
       for (const program of SYNC_PROGRAMS) {
@@ -359,7 +376,7 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         for (const row of fresh) {
           if (used() >= budget) { summary.stoppedBy = 'budget'; break; }
           syncedThisRound.add(row.id);
-          const result = await syncEvent(row);
+          const result = await syncEvent(row, summary);
           summary.events++;
           if (result === 'error') summary.errors++;
         }
