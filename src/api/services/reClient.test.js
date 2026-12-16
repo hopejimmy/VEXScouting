@@ -119,6 +119,45 @@ test('user calls are served before queued background work', async () => {
   assert.deepEqual(order, ['bg1', 'user', 'bg2']);
 });
 
+test('live refreshes wait behind user calls and go before background work', async () => {
+  const order = [];
+  const route = (name) => () => (order.push(name), {});
+  const api = fakeApi({ '/first': route('first'), '/bg': route('bg'), '/live': route('live'), '/user': route('user') });
+  const re = client(api.fetchImpl, { perMinute: 1200, burst: 1 });   // 1 call per 50 ms
+  const jobs = [re.get('/first', { ttl: MINUTE, priority: 'background' })];
+  await new Promise(r => setTimeout(r, 5));
+  jobs.push(re.get('/bg', { ttl: MINUTE, priority: 'background' }));
+  jobs.push(re.get('/live', { ttl: MINUTE, priority: 'live' }));
+  jobs.push(re.get('/user', { ttl: MINUTE }));
+  await Promise.all(jobs);
+  assert.deepEqual(order, ['first', 'user', 'live', 'bg']);
+  assert.equal(re.stats().liveCalls, 1);
+  assert.equal(re.stats().backgroundCalls, 2);
+});
+
+test('live division results: fetched fresh at live priority and stored where the pages read them', async () => {
+  const ev = { id: 7, start: new Date(Date.now()).toISOString(), end: new Date(Date.now()).toISOString(), divisions: [{ id: 1 }] };
+  let score = 10;
+  const api = fakeApi({
+    '/events/7': ev,
+    '/events/7/divisions/1/matches': () => ({ meta: { last_page: 1 }, data: [{ id: 1, round: 2, scored: true, alliances: [{ color: 'red', score, teams: [] }] }] }),
+    '/events/7/divisions/1/rankings': { meta: { last_page: 1 }, data: [{ rank: 1, team: { id: 5, name: '1A' }, wins: 1 }] },
+  });
+  const re = client(api.fetchImpl);
+  const data = createReData(re);
+  const live = await data.liveDivisionMatches(ev, 1);
+  assert.equal(live[0].alliances[0].score, 10);
+  score = 12;
+  assert.equal((await data.liveDivisionMatches(ev, 1))[0].alliances[0].score, 12, 'never from the cache');
+  const before = api.calls.length;
+  assert.equal((await data.divisionMatches(7, 1))[0].alliances[0].score, 12, 'the page gets the live copy');
+  await data.liveDivisionRankings(ev, 1);
+  assert.equal((await data.divisionRankings(7, 1))[0].team.name, '1A');
+  assert.deepEqual(api.calls.slice(before).filter(p => !p.startsWith('/events/7/divisions/1/rankings')), ['/events/7'],
+    'only the event details were asked; matches and rankings came from the live copies');
+  assert.equal(re.stats().liveCalls, 3);
+});
+
 test('when the API is over quota, the last known answer is served', async () => {
   let t = 1_000_000;
   let limited = false;
