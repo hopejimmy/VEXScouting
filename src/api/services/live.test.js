@@ -1,0 +1,440 @@
+// Tests for live results (live.js): tiers, rankings rule, shared refresh,
+// prebuilt responses with ETag, watched-only timer refresh, the budget and
+// its limits (first copies, per client, full), and stuck refreshes.
+// Run: npm test
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gunzipSync } from 'zlib';
+import {
+  createLive, classify, qualFingerprint, rankingsDue, hotTtl, etagMatches, isEventDay, eventLocalDate, clientKey, LiveError, TTL,
+} from './live.js';
+
+const MIN = 60 * 1000;
+const at = (s) => Date.parse(s);
+// A one-day event in New York time, today
+const EV = { id: 100, start: '2026-12-19T00:00:00-05:00', end: '2026-12-19T00:00:00-05:00', divisions: [{ id: 1, name: 'D1' }, { id: 2, name: 'D2' }] };
+const T10 = at('2026-12-19T10:00:00-05:00');
+
+const match = (id, red, blue, { round = 2, scheduled = null, started = null } = {}) => ({
+  id, name: `M${id}`, round, instance: 1, matchnum: id, scheduled, started, field: 'F1', scored: red != null,
+  alliances: [{ color: 'red', score: red ?? 0, teams: [] }, { color: 'blue', score: blue ?? 0, teams: [] }],
+});
+const iso = (t) => new Date(t).toISOString();
+
+/**
+ * Fake reData: matches and rankings the test changes (per division in
+ * byDivision, else matches); calls and their divisions recorded. hang: a
+ * function that returns a promise to wait on before answering.
+ */
+function fakeData(ev = EV) {
+  const s = { matches: [], rankings: [], byDivision: {}, fail: false, calls: [], divs: [], events: 0, hang: null };
+  s.delay = 0;
+  const read = (kind, value) => async (_ev, divisionId) => {
+    s.calls.push(kind);
+    s.divs.push(divisionId);
+    const snapshot = structuredClone(value(divisionId));
+    if (s.hang) await s.hang();
+    if (s.delay) await new Promise(r => setTimeout(r, s.delay));
+    if (s.fail) throw new Error('VEX API 500');
+    return snapshot;
+  };
+  s.data = {
+    event: async () => (s.events++, ev),
+    liveDivisionMatches: read('m', (d) => s.byDivision[d] ?? s.matches),
+    liveDivisionRankings: read('r', () => s.rankings),
+    divisionMatches: read('cm', (d) => s.byDivision[d] ?? s.matches),
+    divisionRankings: read('cr', () => s.rankings),
+  };
+  return s;
+}
+
+function setup({ ev = EV, t = T10, budgetPerMin = 50, ...opts } = {}) {
+  const clock = { t };
+  const fake = fakeData(ev);
+  const live = createLive({ data: fake.data, now: () => clock.t, budgetPerMin, log: { warn() {} }, ...opts });
+  return { clock, fake, live };
+}
+const body = (out) => JSON.parse(out.json);
+const settle = () => new Promise(r => setTimeout(r, 0));
+
+test('event days follow the event\'s time zone; a league only on its session days', () => {
+  assert.equal(eventLocalDate(EV, at('2026-12-20T03:00:00Z')), '2026-12-19', '10 pm in New York is still the 19th');
+  assert.equal(isEventDay(EV, at('2026-12-20T03:00:00Z')), true);
+  assert.equal(isEventDay(EV, at('2026-12-20T06:00:00Z')), false);
+  const league = { start: '2026-11-01T00:00:00-07:00', end: '2027-02-01T00:00:00-07:00', sessions: ['2026-12-19'] };
+  assert.equal(isEventDay(league, at('2026-12-19T12:00:00-07:00')), true);
+  assert.equal(isEventDay(league, at('2026-12-20T12:00:00-07:00')), false);
+});
+
+test('tiers: hot near play, warm on the event day, cold before, done when final', () => {
+  const c = (matches, t = T10, extra = {}) => classify(EV, matches, { now: t, ...extra });
+  assert.equal(c([], at('2026-12-10T10:00:00-05:00')), 'cold', 'upcoming');
+  assert.equal(c([], at('2026-12-18T12:00:00-05:00')), 'cold', 'the day before: no schedule yet');
+  assert.equal(c([]), 'warm', 'event day, schedule not out yet');
+  assert.equal(c([match(1, null, null, { scheduled: iso(T10 + 20 * MIN) })]), 'hot', 'a match due within 30 min');
+  assert.equal(c([match(1, 30, 20, { started: iso(T10 - 10 * MIN) }), match(2, null, null, { scheduled: iso(T10 + 3 * 60 * MIN) })]), 'hot', 'scored 10 min ago');
+  assert.equal(c([match(1, 30, 20, { started: iso(T10 - 2 * 60 * MIN) }), match(2, null, null, { scheduled: iso(T10 + 2 * 60 * MIN) })]), 'warm', 'lunch');
+  assert.equal(c([match(1, 30, 20)], T10, { changedAt: T10 - 5 * MIN }), 'hot', 'results just changed (no times in the data)');
+  assert.equal(c([match(1, 30, 20)], at('2026-12-20T10:00:00-05:00')), 'done', 'all played, day after');
+  assert.equal(c([match(1, 30, 20), match(2, null, null)], at('2026-12-20T10:00:00-05:00')), 'cold', 'day after, results still missing');
+  assert.equal(c([match(1, 30, 20)], at('2026-12-25T10:00:00-05:00')), 'done', 'finished');
+});
+
+test('qualification fingerprint: only scored qualifications, and corrections count', () => {
+  const base = [match(1, 30, 20), match(2, null, null), match(3, 10, 5, { round: 1 }), match(4, 50, 40, { round: 3 })];
+  const fp = qualFingerprint(base);
+  assert.equal(fp, '1:30-20');
+  assert.equal(qualFingerprint([...base, match(5, 70, 60, { round: 4 })]), fp, 'eliminations do not change it');
+  assert.notEqual(qualFingerprint([match(1, 31, 20), ...base.slice(1)]), fp, 'a corrected score does');
+  assert.equal(qualFingerprint([match(2, null, null)]), '', 'nothing scored');
+});
+
+test('rankings rule: on change, once more after, every 10 min while hot, never before the first result', () => {
+  assert.equal(rankingsDue({}, '', T10, 'hot'), false);
+  assert.equal(rankingsDue({ rankings: null }, 'a', T10, 'warm'), true);
+  assert.equal(rankingsDue({ rankings: [], rankFp: 'a' }, 'b', T10, 'warm'), true);
+  assert.equal(rankingsDue({ rankings: [], rankFp: 'a', recheck: true }, 'a', T10, 'warm'), true);
+  assert.equal(rankingsDue({ rankings: [], rankFp: 'a', rankingsAt: T10 - 5 * MIN }, 'a', T10, 'hot'), false);
+  assert.equal(rankingsDue({ rankings: [], rankFp: 'a', rankingsAt: T10 - 11 * MIN }, 'a', T10, 'hot'), true);
+  assert.equal(rankingsDue({ rankings: [], rankFp: 'a', rankingsAt: T10 - 60 * MIN }, 'a', T10, 'warm'), false);
+});
+
+test('hot interval stretches when the budget cannot cover every hot division', () => {
+  assert.equal(hotTtl(10, 50), MIN);
+  assert.equal(hotTtl(100, 50), Math.ceil(100 * 1.2 / 50 * MIN));
+});
+
+test('ETag comparison is weak and handles lists', () => {
+  assert.equal(etagMatches('W/"abc"', 'W/"abc"'), true);
+  assert.equal(etagMatches('"abc"', 'W/"abc"'), true);
+  assert.equal(etagMatches('W/"x", W/"abc"', 'W/"abc"'), true);
+  assert.equal(etagMatches('*', 'W/"abc"'), true);
+  assert.equal(etagMatches('W/"x"', 'W/"abc"'), false);
+  assert.equal(etagMatches(undefined, 'W/"abc"'), false);
+});
+
+test('first request waits for the data; later ones are served from memory until it is due', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  const a = await live.get(100, 1);
+  assert.equal(body(a).tier, 'hot');
+  assert.equal(body(a).matches.length, 1);
+  assert.deepEqual(body(a).rankings, []);
+  assert.deepEqual(fake.calls, ['m'], 'no rankings before the first result');
+  assert.equal(JSON.parse(gunzipSync(a.gzip)).eventId, 100);
+  assert.equal(a.nextUpdateAt, T10 + MIN);
+  assert.equal(a.maxAge, 60);
+  clock.t += 30 * 1000;
+  const b = await live.get(100, 1);
+  assert.equal(b.etag, a.etag);
+  assert.equal(b.maxAge, 30);
+  assert.equal(fake.calls.length, 1, 'served from memory');
+});
+
+test('a due division serves its copy at once; the next tick runs one refresh for everyone', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  const first = await live.get(100, 1);
+  clock.t += MIN;
+  fake.matches = [match(1, 30, 20, { scheduled: iso(T10 + 5 * MIN), started: iso(T10 + 50 * 1000) })];
+  const outs = await Promise.all([live.get(100, 1), live.get(100, 1), live.get(100, 1)]);
+  assert.ok(outs.every(o => o.etag === first.etag), 'the old copy, without waiting');
+  assert.equal(outs[0].maxAge, 10, 'poll again soon: a refresh is due');
+  await settle();
+  assert.deepEqual(fake.calls, ['m'], 'requests do not refresh by themselves');
+  live.tick();
+  live.tick();
+  await settle();
+  assert.deepEqual(fake.calls, ['m', 'm', 'r'], 'one refresh for three viewers; the first result brings rankings');
+  const next = await live.get(100, 1);
+  assert.notEqual(next.etag, first.etag);
+  assert.equal(body(next).matches[0].alliances[0].score, 30);
+  assert.ok(body(next).changedAt, 'when the results changed');
+});
+
+test('an unchanged refresh keeps the ETag, so polls get 304', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  const a = await live.get(100, 1);
+  clock.t += MIN;
+  live.tick();
+  await settle();
+  assert.equal(fake.calls.length, 2, 'refreshed by the timer');
+  const b = await live.get(100, 1);
+  assert.equal(b.etag, a.etag);
+  assert.equal(live.notModified(`W/"other", ${a.etag}`, b.etag), true);
+  assert.equal(live.notModified(undefined, b.etag), false);
+  const s = live.stats();
+  assert.equal(s.notModified, 1);
+  assert.equal(s.requests, 2);
+});
+
+test('rankings: fetched when a qualification is scored, once more after, not for elimination results', async () => {
+  const { fake, live, clock } = setup();
+  const soon = { scheduled: iso(T10 + 5 * MIN) };
+  const next = match(9, null, null, soon);   // a match due soon keeps the division hot
+  fake.matches = [match(1, 30, 20, soon), next];
+  fake.rankings = [{ rank: 1 }];
+  await live.get(100, 1);
+  assert.deepEqual(fake.calls, ['m', 'r']);
+  const step = async () => { clock.t += MIN; await live.get(100, 1); live.tick(); await settle(); };
+  await step();
+  assert.deepEqual(fake.calls, ['m', 'r', 'm'], 'no change: no rankings');
+  fake.matches = [match(1, 30, 20, soon), match(2, 15, 10, soon), next];
+  await step();
+  assert.deepEqual(fake.calls.slice(3), ['m', 'r'], 'a new result: rankings');
+  await step();
+  assert.deepEqual(fake.calls.slice(5), ['m', 'r'], 'once more, as RobotEvents publishes them a bit later');
+  await step();
+  assert.deepEqual(fake.calls.slice(7), ['m'], 'then not again');
+  fake.matches.push(match(3, 80, 70, { round: 3, ...soon }));
+  await step();
+  assert.deepEqual(fake.calls.slice(8), ['m'], 'an elimination result does not ask for rankings');
+});
+
+test('only watched divisions are refreshed; forgotten after 30 min', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  await live.get(100, 1);
+  clock.t += 2 * MIN;
+  live.tick();
+  await settle();
+  assert.equal(fake.calls.length, 2, 'asked 2 min ago: still watched');
+  clock.t += 2 * MIN;
+  live.tick();
+  await settle();
+  assert.equal(fake.calls.length, 2, 'nobody asked for 4 min: not refreshed');
+  assert.equal(live.stats().watched, 0);
+  clock.t += 30 * MIN;
+  live.tick();
+  assert.equal(live.stats().divisions, 0);
+});
+
+test('a failed refresh keeps the old copy and backs off; a first fetch that fails is an error', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  const a = await live.get(100, 1);
+  clock.t += MIN;
+  fake.fail = true;
+  live.tick();
+  await settle();
+  const b = await live.get(100, 1);
+  assert.equal(b.etag, a.etag);
+  assert.equal(b.checkedAt, T10, 'the age of the data stays true');
+  assert.equal(b.nextUpdateAt, T10 + 2 * MIN, 'retry after a minute');
+  clock.t += MIN;
+  live.tick();
+  await settle();
+  assert.equal((await live.get(100, 1)).nextUpdateAt, T10 + 4 * MIN, 'then after 2');
+  await assert.rejects(live.get(100, 2), /VEX API 500/);
+  assert.equal(live.stats().refreshErrors, 3);
+  const calls = fake.calls.length;
+  await assert.rejects(live.get(100, 2), (e) => e instanceof LiveError && e.status === 503, 'within its back-off: not asked again');
+  assert.equal(fake.calls.length, calls);
+});
+
+test('a slow first copy: the viewer gets 503 after the wait, the fetch goes on, and the next poll has it', async () => {
+  const { fake, live } = setup({ firstWaitMs: 20 });
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  fake.delay = 60;
+  await assert.rejects(live.get(100, 1), (e) => e instanceof LiveError && e.status === 503 && /Loading/.test(e.message));
+  await new Promise(r => setTimeout(r, 80));
+  const out = await live.get(100, 1);
+  assert.equal(body(out).matches.length, 1);
+  assert.deepEqual(fake.calls, ['m'], 'one fetch');
+  assert.equal(live.stats().slowFirst, 1);
+});
+
+test('a finished event is read once through the cache and never refreshed', async () => {
+  const { fake, live, clock } = setup({ t: at('2027-01-10T10:00:00-05:00') });
+  fake.matches = [match(1, 30, 20)];
+  fake.rankings = [{ rank: 1 }];
+  const a = await live.get(100, 1);
+  assert.deepEqual(fake.calls, ['cm', 'cr']);
+  assert.equal(body(a).tier, 'done');
+  assert.equal(a.nextUpdateAt, null);
+  assert.equal(a.maxAge, 3600);
+  clock.t += 20 * MIN;
+  live.tick();
+  await live.get(100, 1);
+  await settle();
+  assert.equal(fake.calls.length, 2);
+});
+
+test('unknown event or division: 404, and the event lookup is remembered for 5 min', async () => {
+  const live = createLive({ data: fakeData().data, loadEvent: async (id) => (id === 100 ? EV : null), now: () => T10, log: { warn() {} } });
+  await assert.rejects(live.get(5, 1), (e) => e instanceof LiveError && e.status === 404);
+  await assert.rejects(live.get(100, 9), (e) => e instanceof LiveError && e.status === 404 && /Division/.test(e.message));
+  let loads = 0;
+  const { fake } = setup();
+  const counted = createLive({ data: fake.data, loadEvent: async () => (loads++, EV), now: () => T10, log: { warn() {} } });
+  fake.matches = [];
+  await Promise.all([counted.get(100, 1), counted.get(100, 2), counted.get(100, 1)]);
+  assert.equal(loads, 1);
+});
+
+test('budget: timer refreshes go hottest first and a deferred division is counted once', async () => {
+  const { fake, live, clock } = setup({ budgetPerMin: 6 });   // main bucket of 1 call
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2, 3].map(id => ({ id })) });
+  fake.byDivision = {
+    1: [match(1, null, null, { scheduled: iso(T10 + 3 * 60 * MIN) })],   // warm
+    2: [match(1, null, null, { scheduled: iso(T10 + 3 * 60 * MIN) })],   // warm
+    3: [match(1, null, null, { scheduled: iso(T10 + 8 * MIN) })],        // hot
+  };
+  for (const d of [1, 2, 3]) await live.get(100, d);
+  assert.deepEqual(fake.divs, [1, 2, 3]);
+  clock.t += 5 * MIN;                                          // all due
+  for (const d of [1, 2, 3]) await live.get(100, d);
+  live.tick();
+  await settle();
+  assert.deepEqual(fake.divs.slice(3), [3], 'one call in the bucket: the hot division gets it');
+  live.tick();
+  live.tick();
+  await settle();
+  assert.equal(live.stats().deferred, 2, 'each waiting division counted once, not on every tick');
+  assert.equal(TTL.hot, MIN);
+});
+
+test('budget: new divisions take at most their own allowance, so a watched division keeps refreshing', async () => {
+  const { fake, live, clock } = setup({ budgetPerMin: 6 });
+  fake.data.event = async () => ({ ...EV, divisions: Array.from({ length: 300 }, (_, i) => ({ id: i + 1 })) });
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 20 * MIN) })];   // hot
+  await live.get(100, 1);
+  let next = 2;
+  let refused = 0;
+  // A client opening a new division every 5 s for 6 minutes (no per-client limit: client unknown)
+  for (let i = 0; i < 72; i++) {
+    clock.t += 5000;
+    await live.get(100, next).then(() => next++, (e) => { assert.equal(e.status, 503); refused++; });
+    await live.get(100, 1);
+    live.tick();
+    await settle();
+  }
+  const firsts = next - 2;
+  assert.ok(firsts <= 3 + 6 * 2, `first copies stay within their allowance (${firsts})`);
+  assert.ok(refused > 0, 'the rest are refused (503, try again)');
+  const watched = fake.divs.filter(d => d === 1).length - 1;
+  assert.ok(watched >= 2, `the watched division still refreshed (${watched} times)`);
+});
+
+test('per client: at most clientFirstMax new divisions in 5 min; divisions already loaded are free', async () => {
+  const { fake, live, clock } = setup({ clientFirstMax: 2 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2, 3, 4].map(id => ({ id })) });
+  await live.get(100, 1, { client: 'a' });
+  await live.get(100, 2, { client: 'a' });
+  await assert.rejects(live.get(100, 3, { client: 'a' }), (e) => e instanceof LiveError && e.status === 429 && e.retryAfter >= 5);
+  await live.get(100, 1, { client: 'a' });
+  await live.get(100, 3, { client: 'b' });
+  await live.get(100, 3, { client: 'a' });
+  clock.t += 5 * MIN;
+  await live.get(100, 4, { client: 'a' });
+  assert.equal(live.stats().clientLimited, 1);
+});
+
+test('when full, unwatched divisions are forgotten first; watched ones are never dropped for a new one', async () => {
+  const { fake, live, clock } = setup({ maxDivisions: 2 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2, 3, 4].map(id => ({ id })) });
+  await live.get(100, 1);
+  clock.t += 4 * MIN;
+  await live.get(100, 2);
+  await live.get(100, 3);                                      // 1 is unwatched: forgotten
+  assert.equal(live.stats().divisions, 2);
+  await assert.rejects(live.get(100, 4), (e) => e instanceof LiveError && e.status === 503 && e.retryAfter === 30);
+  assert.equal(live.stats().full, 1);
+  const calls = fake.calls.length;
+  await live.get(100, 2);
+  await live.get(100, 3);
+  assert.equal(fake.calls.length, calls, 'the watched divisions kept their copies');
+});
+
+test('a refresh with no answer for a minute is given up; its late answer is ignored', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  const a = await live.get(100, 1);
+  clock.t += MIN;
+  let release;
+  fake.matches = [match(1, 1, 0, { scheduled: iso(T10 + 5 * MIN) })];   // what the hung call will bring
+  fake.hang = () => new Promise(r => { release = r; });
+  live.tick();
+  await settle();
+  clock.t += 61 * 1000;
+  await live.get(100, 1);
+  live.tick();
+  const s = live.stats();
+  assert.equal(s.stuck, 1);
+  assert.equal(s.refreshErrors, 1);
+  assert.equal((await live.get(100, 1)).etag, a.etag, 'the old copy stays served');
+  fake.hang = null;
+  fake.matches = [match(1, 30, 20, { scheduled: iso(T10 + 5 * MIN) })];
+  clock.t += MIN;
+  live.tick();
+  await settle();
+  release();
+  await settle();
+  const out = await live.get(100, 1);
+  assert.equal(body(out).matches[0].alliances[0].score, 30, 'the new refresh wins over the late answer');
+});
+
+test('done before the event is finished: all played, rechecked every 30 min on the live path', async () => {
+  const { fake, live } = setup({ t: at('2026-12-21T10:00:00-05:00') });   // two days after
+  fake.matches = [match(1, 30, 20)];
+  fake.rankings = [{ rank: 1 }];
+  const out = await live.get(100, 1);
+  assert.equal(body(out).tier, 'done');
+  assert.equal(out.nextUpdateAt, at('2026-12-21T10:00:00-05:00') + 30 * MIN);
+  assert.deepEqual(fake.calls, ['m', 'r']);
+});
+
+test('changedAt moves on results, not on schedule changes', async () => {
+  const { fake, live, clock } = setup();
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 5 * MIN) })];
+  await live.get(100, 1);
+  clock.t += MIN;
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 9 * MIN) })];
+  live.tick();
+  await settle();
+  const moved = await live.get(100, 1);
+  assert.equal(body(moved).matches[0].scheduled, iso(T10 + 9 * MIN));
+  assert.equal(body(moved).changedAt, null);
+  clock.t += MIN;
+  fake.matches = [match(1, 30, 20, { scheduled: iso(T10 + 9 * MIN) })];
+  live.tick();
+  await settle();
+  assert.equal(body(await live.get(100, 1)).changedAt, iso(clock.t));
+});
+
+test('client key: IPv4 as is, IPv4-mapped unwrapped, IPv6 by /64', () => {
+  assert.equal(clientKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
+  assert.equal(clientKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64');
+  assert.equal(clientKey('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(clientKey('2001:0db8:00aa:00bb::1'), clientKey('2001:db8:aa:bb::2'));
+  assert.equal(clientKey(null), null);
+});
+
+test('per client: IPv6 addresses of one /64 share the limit', async () => {
+  const { fake, live } = setup({ clientFirstMax: 1 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  await live.get(100, 1, { client: '2001:db8:aa:bb::1' });
+  await assert.rejects(live.get(100, 2, { client: '2001:db8:aa:bb::2' }), (e) => e.status === 429);
+});
+
+test('a first copy waiting on a refresh that is given up gets 503, not a crash', async () => {
+  const { fake, live, clock } = setup({ firstWaitMs: 50 });
+  let release;
+  fake.hang = () => new Promise(r => { release = r; });
+  const waiting = live.get(100, 1);
+  await settle();
+  clock.t += 61 * 1000;
+  live.tick();                                           // given up
+  release();                                             // the late answer settles the wait
+  await assert.rejects(waiting, (e) => e instanceof LiveError && e.status === 503);
+});
+
+test('a finished event\'s first copies also take the first-copy allowance', async () => {
+  const { fake, live } = setup({ t: at('2027-01-10T10:00:00-05:00'), budgetPerMin: 2 });   // allowance of 1
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  await live.get(100, 1);
+  await assert.rejects(live.get(100, 2), (e) => e instanceof LiveError && e.status === 503 && /busy/.test(e.message));
+});

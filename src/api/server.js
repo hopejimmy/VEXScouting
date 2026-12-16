@@ -26,6 +26,7 @@ import { re, ReError } from './services/reClient.js';
 import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
+import { createLive, LiveError } from './services/live.js';
 import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
 
 // Background sync of current-season events (services/eventSync.js); created
@@ -839,7 +840,7 @@ app.post('/api/admin/event-sync/seasons', authenticateToken, requireRole('admin'
 // VEX API client: quota queue and cache statistics
 app.get('/api/admin/re-cache/stats', authenticateToken, requireRole('admin'), async (req, res) => {
   try {
-    res.json({ client: re.stats(), cache: await re.dbStats() });
+    res.json({ client: re.stats(), cache: await re.dbStats(), live: live.stats() });
   } catch (error) {
     console.error('Error reading VEX API cache stats:', error);
     res.status(500).json({ error: 'Error reading VEX API cache stats' });
@@ -1187,6 +1188,9 @@ async function startServer() {
         eventSync.start();
         console.log(`[event-sync] started: one round a minute, up to ${process.env.EVENT_SYNC_BUDGET || 60} background API calls each`);
       }
+
+      // Live results: refresh watched divisions as they come due
+      if (process.env.LIVE_API !== 'off') live.start();
 
       // Drop VEX API cache entries that expired more than a week ago
       cron.schedule('30 4 * * *', async () => {
@@ -1738,6 +1742,62 @@ app.get('/api/events/:eventId', async (req, res) => {
     });
   } catch (error) {
     sendVexError(res, error, 'Error fetching event');
+  }
+});
+
+// Live results of one division: matches and rankings, refreshed while
+// watched (services/live.js). Polls send If-None-Match and mostly get 304;
+// X-Checked-At is when RobotEvents was last asked, X-Next-Update-At when it
+// will be asked again (absent once the event is final). LIVE_API=off turns
+// it off.
+const live = createLive({
+  loadEvent: async (eventId) => {
+    try {
+      const ev = await reData.event(eventId);
+      return ev && SUPPORTED_PROGRAMS[ev.program?.id] ? ev : null;
+    } catch (err) {
+      if (err instanceof ReError && err.status === 404) return null;
+      throw err;
+    }
+  },
+});
+
+app.get('/api/events/:eventId/live', async (req, res) => {
+  if (process.env.LIVE_API === 'off') {
+    res.set({ 'Retry-After': '300', 'Access-Control-Expose-Headers': 'Retry-After' });
+    return res.status(503).json({ error: 'Live results are turned off' });
+  }
+  const { eventId } = req.params;
+  const division = String(req.query.division ?? '');
+  if (!/^\d{1,9}$/.test(eventId) || !/^\d{1,6}$/.test(division)) {
+    return res.status(400).json({ error: 'Invalid event or division ID' });
+  }
+  try {
+    const out = await live.get(Number(eventId), Number(division), { client: req.ip });
+    res.set({
+      ETag: out.etag,
+      'Cache-Control': `public, max-age=${out.maxAge}`,
+      'X-Checked-At': new Date(out.checkedAt).toISOString(),
+      ...(out.nextUpdateAt != null && { 'X-Next-Update-At': new Date(out.nextUpdateAt).toISOString() }),
+      'Access-Control-Expose-Headers': 'ETag, X-Checked-At, X-Next-Update-At',
+    });
+    res.vary('Accept-Encoding');   // added to the Vary: Origin set by cors
+    if (live.notModified(req.get('If-None-Match'), out.etag)) return res.status(304).end();
+    res.type('application/json');
+    if (req.acceptsEncodings('gzip')) {   // honours gzip;q=0
+      res.set('Content-Encoding', 'gzip');
+      return res.send(out.gzip);
+    }
+    res.send(out.json);
+  } catch (error) {
+    const retryAfter = error instanceof LiveError ? error.retryAfter : error.status === 503 ? 5 : null;
+    if (retryAfter) res.set({ 'Retry-After': String(retryAfter), 'Access-Control-Expose-Headers': 'Retry-After' });
+    if (error instanceof LiveError) return res.status(error.status).json({ error: error.message });
+    if (error.status === 504) {
+      res.set({ 'Retry-After': '5', 'Access-Control-Expose-Headers': 'Retry-After' });
+      return res.status(503).json({ error: 'Live results are slow to load, please try again in a moment' });
+    }
+    sendVexError(res, error, 'Error fetching live results');
   }
 });
 

@@ -268,9 +268,30 @@ export function createReData(client = defaultClient) {
     return client.list(`/events/${ev.id}/awards`, BG);
   }
 
+  // ---- live results (live.js) ----
+  // Fresh copies (never from the cache) at live priority, stored under the
+  // keys the pages read, so the team matches and rankings pages get them too.
+  const LIVE = { priority: 'live' };
+  const divisionPath = (ev, divisionId) => `/events/${ev.id}/divisions/${encodeURIComponent(divisionId)}`;
+
+  async function liveDivisionMatches(ev, divisionId) {
+    const path = `${divisionPath(ev, divisionId)}/matches`;
+    const matches = (await client.list(path, LIVE)).map(slimMatch);
+    await client.prime(path, matches, RESULTS_TTL(ev), { all: true, fresh: true });
+    return matches;
+  }
+
+  async function liveDivisionRankings(ev, divisionId) {
+    const path = `${divisionPath(ev, divisionId)}/rankings`;
+    const rankings = (await client.list(path, LIVE)).map(slimRanking);
+    await client.prime(path, rankings, RESULTS_TTL(ev), { all: true, fresh: true });
+    return rankings;
+  }
+
   return {
     teamByNumber, event, teamEvents, divisionMatches, divisionRankings, eventTeams, eventTeamsWithTime, teamSeasonAwards, programSeasons, programs,
     refreshSeasonEvents, refreshEventTeams, refreshDivisionResults, refreshEventAwards, eventsBySku,
+    liveDivisionMatches, liveDivisionRankings,
     attachMirror(m) { mirror = m; },
   };
 }
