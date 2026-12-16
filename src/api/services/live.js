@@ -33,7 +33,18 @@
 //     so new divisions can't starve the watched ones; a finished event's
 //     results are read through the pages' cache, outside the main budget;
 //   - a refresh that takes over a minute (a hung call, or the quota queue
-//     full of page calls) is given up, so the division isn't stuck.
+//     full of page calls) is given up, so the division isn't stuck;
+//   - one client keeps at most CLIENT_WATCH_MAX divisions watched at once
+//     (watched divisions are never dropped, so one client can't fill them all);
+//   - finished events' divisions are kept apart, in a smaller cache that
+//     drops the least recently asked (they are never refreshed and are cheap
+//     to read again from the pages' cache), outside the first-copy allowance;
+//   - every 5 min the watched divisions' copies that changed are saved to
+//     Postgres (re_cache, keys live:event:division) and loaded again at
+//     startup, so a deploy during an event serves the last copies at once
+//     and refreshes them within the main budget instead of starting over;
+//   - the background sync reuses a division's matches when the live path
+//     asked RobotEvents for them in the last 5 min (recentMatches).
 // Fresh matches and rankings are also stored under the keys the team matches
 // and rankings pages read (reData.liveDivision*), so those pages get them too.
 // The backend runs one replica, so in-memory state is enough.
@@ -55,6 +66,12 @@ const STUCK_AFTER = MINUTE;                // a refresh running this long is giv
 const CLIENT_WINDOW = 5 * MINUTE;          // first copies per client are counted over this
 const CLIENT_FIRST_MAX = 60;
 const MAX_CLIENTS = 20000;
+const CLIENT_WATCH_MAX = 100;              // divisions one client may keep watched at once
+const MAX_WATCHERS = 5000;                 // clients whose watched divisions are tracked
+const FINISHED_MAX = 500;                  // finished-event divisions kept in memory
+const SAVE_EVERY = 5 * MINUTE;             // changed copies saved to Postgres this often
+const SAVE_KEEP = '6 hours';               // saved copies older than this are not loaded
+export const RECENT_FOR_SYNC = 5 * MINUTE; // the background sync reuses copies this fresh
 const PAGE_SIZE = 250;
 const PRACTICE = 1;
 const QUALIFICATION = 2;
@@ -187,17 +204,24 @@ export function createLive({
   tickMs = 5000,
   firstWaitMs = 8000,
   clientFirstMax = CLIENT_FIRST_MAX,
+  clientWatchMax = CLIENT_WATCH_MAX,
+  maxFinished = FINISHED_MAX,
+  store = null,
   log = console,
 } = {}) {
   const divisions = new Map();   // `${eventId}:${divisionId}` -> state; insertion order = last asked
+  const finished = new Map();    // the same for finished events (evictable, never refreshed)
   const events = new Map();      // eventId -> { ev, at } | { pending }
   const clients = new Map();     // client (IP) -> { n, since }: first copies started
+  const watchers = new Map();    // client -> { at, keys: Map(division key -> last asked) }; order = last asked
   const counts = {
     requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0,
-    stuck: 0, clientLimited: 0, full: 0,
+    stuck: 0, clientLimited: 0, watchLimited: 0, full: 0, restored: 0, saved: 0, saveErrors: 0, syncReused: 0,
   };
   const callTimes = [];
   let timer = null;
+  let lastSaveAt = now();
+  let saving = false;
 
   // ---- budget: token buckets of live VEX calls ----
   // Every call spends from the main bucket (it may go into debt for a first
@@ -241,6 +265,31 @@ export function createLive({
       clients.set(client, { n: 1, since: t });
       if (clients.size > MAX_CLIENTS) clients.delete(clients.keys().next().value);
     }
+  }
+
+  // ---- divisions one client keeps watched ----
+  /** Notes that client asks for a division; 429 when it already watches clientWatchMax others. */
+  function noteWatch(client, key, t) {
+    let w = watchers.get(client);
+    if (w) watchers.delete(client);
+    else w = { at: t, keys: new Map() };
+    watchers.set(client, w);
+    w.at = t;
+    if (!w.keys.has(key)) {
+      for (const [k, at] of w.keys) {   // oldest first
+        if (t - at <= WATCH_WINDOW) break;
+        w.keys.delete(k);
+      }
+      if (w.keys.size >= clientWatchMax) {
+        counts.watchLimited++;
+        const oldest = w.keys.values().next().value;
+        const wait = Math.max(5, Math.ceil((oldest + WATCH_WINDOW - t) / 1000));
+        throw new LiveError('Too many divisions open at once, please close some and try again', 429, wait);
+      }
+    }
+    w.keys.delete(key);
+    w.keys.set(key, t);
+    if (watchers.size > MAX_WATCHERS) watchers.delete(watchers.keys().next().value);
   }
 
   // ---- event details, kept 5 min (also "no such event") ----
@@ -339,10 +388,12 @@ export function createLive({
       const wait = Math.max(5, Math.ceil((c.since + CLIENT_WINDOW - t) / 1000));
       return Promise.reject(new LiveError('Too many new divisions opened at once, please try again in a minute', 429, wait));
     }
-    // A first copy always takes the first-copy allowance (a finished event's
-    // too: it holds a division slot); timer refreshes of finished events don't happen
+    // A live event's first copy takes the first-copy allowance; a finished
+    // event's reads the pages' cache (no live calls, no protected slot), and
+    // its timer refreshes don't happen
+    const allowance = first && !finished;
     refill();
-    if (first ? firstTokens < 1 : (!finished && tokens < 1)) {
+    if (allowance ? firstTokens < 1 : (!first && !finished && tokens < 1)) {
       if (first) {
         counts.busy++;
         return Promise.reject(new LiveError('Live results are busy, please try again in a moment', 503));
@@ -351,7 +402,7 @@ export function createLive({
       st.deferred = true;
       return Promise.resolve();
     }
-    if (first) firstTokens -= 1;
+    if (allowance) firstTokens -= 1;
     if (!finished) spend(1);
     st.deferred = false;
     if (first && client != null) noteClient(client, t);
@@ -427,6 +478,16 @@ export function createLive({
     return false;
   }
 
+  /** Room in the finished events' cache: drops the least recently asked (not while loading). */
+  function trimFinished() {
+    if (finished.size < maxFinished) return;
+    for (const [key, st] of finished) {
+      if (st.refreshing) continue;
+      finished.delete(key);
+      if (finished.size < maxFinished) return;
+    }
+  }
+
   /**
    * The current response for a division: { gzip, json (unzipped when read),
    * etag, checkedAt, nextUpdateAt (ms or null when final), maxAge (s) }. Waits only when the
@@ -439,19 +500,25 @@ export function createLive({
     const ev = await event(eventId);
     if (!(ev.divisions || []).some(d => d.id === divisionId)) throw new LiveError('Division not found', 404);
     const key = `${ev.id}:${divisionId}`;
-    let st = divisions.get(key);
-    if (st) divisions.delete(key);
+    const t = now();
+    // A division seen while its event was live stays with the live ones until forgotten
+    const map = divisions.has(key) || eventPhase(ev, t) !== 'finished' ? divisions : finished;
+    const ck = clientKey(client);
+    if (map === divisions && ck != null) noteWatch(ck, key, t);
+    let st = map.get(key);
+    if (st) map.delete(key);
     else {
-      if (!makeRoom()) {
+      if (map === finished) trimFinished();
+      else if (!makeRoom()) {
         counts.full++;
         throw new LiveError('Live results are busy, please try again in a moment', 503, 30);
       }
       st = { divisionId, failures: 0, nextAt: 0, gen: 0 };
     }
-    divisions.set(key, st);
+    map.set(key, st);
     st.ev = ev;
-    st.requestedAt = now();
-    if (!st.built) await firstCopy(st, clientKey(client));
+    st.requestedAt = t;
+    if (!st.built) await firstCopy(st, ck);
     // A given-up refresh's late answer settles without data
     if (!st.built) throw new LiveError('Loading live results, please try again in a few seconds', 503);
     return response(st);
@@ -512,8 +579,99 @@ export function createLive({
     }
     for (const [id, e] of events) if (!e.pending && t - e.at > EVENT_TTL) events.delete(id);
     for (const [client, c] of clients) if (t - c.since >= CLIENT_WINDOW) clients.delete(client);
+    for (const [client, w] of watchers) {   // least recently asked first: stop at the first recent one
+      if (t - w.at <= WATCH_WINDOW) break;
+      watchers.delete(client);
+    }
+    if (store && t - lastSaveAt >= SAVE_EVERY) {
+      lastSaveAt = t;
+      save().catch(() => {});
+    }
     due.sort((a, b) => TIER_ORDER[a.tier] - TIER_ORDER[b.tier] || a.nextAt - b.nextAt);
     for (const st of due) refresh(st).catch(() => {});
+  }
+
+  // ---- saved copies (deploys during an event) ----
+  /** Saves the watched live divisions whose copy changed since their last save. */
+  async function save() {
+    if (!store || saving) return 0;
+    const t = now();
+    const rows = [];
+    const saved = [];
+    for (const [key, st] of divisions) {
+      if (!st.built || st.nextAt === Infinity || t - st.requestedAt > WATCH_WINDOW || st.savedEtag === st.built.etag) continue;
+      const { etag, gzip } = st.built;
+      rows.push({ key: `live:${key}`, body: { v: 1, checkedAt: st.checkedAt, etag, gzip: gzip.toString('base64') } });
+      saved.push([st, etag]);
+    }
+    if (!rows.length) return 0;
+    saving = true;
+    try {
+      await store.save(rows);
+      for (const [st, etag] of saved) st.savedEtag = etag;
+      counts.saved += rows.length;
+      return rows.length;
+    } catch (err) {
+      counts.saveErrors++;
+      log.warn?.(`[live] saving ${rows.length} copies failed: ${err.message}`);
+      return 0;
+    } finally {
+      saving = false;
+    }
+  }
+
+  /**
+   * Loads the copies saved by the last run (at startup). They are served at
+   * once when asked for, and refreshed by the next tick within the main
+   * budget (not as first copies). Returns how many were loaded.
+   */
+  async function restore() {
+    if (!store) return 0;
+    const rows = await store.load();
+    const t = now();
+    let n = 0;
+    for (const { key: rowKey, body } of rows) {
+      const m = /^live:(\d+):(\d+)$/.exec(rowKey);
+      if (!m || body?.v !== 1 || !body.gzip || !body.etag) continue;
+      const key = `${m[1]}:${m[2]}`;
+      if (divisions.has(key) || divisions.size >= maxDivisions) continue;
+      try {
+        const gzip = Buffer.from(body.gzip, 'base64');
+        const data = JSON.parse(gunzipSync(gzip).toString());
+        const matches = data.matches || [];
+        divisions.set(key, {
+          divisionId: Number(m[2]), failures: 0, gen: 0,
+          nextAt: 0,                                   // refreshed as soon as someone watches it
+          requestedAt: t - WATCH_WINDOW - 1,           // not watched yet; forgotten if nobody asks
+          checkedAt: body.checkedAt ?? null,
+          tier: data.tier,
+          changedAt: data.changedAt ? Date.parse(data.changedAt) : null,
+          resultsKey: resultsKey(matches),
+          rankings: data.rankings ?? [],
+          rankingsAt: data.rankingsAt ? Date.parse(data.rankingsAt) : null,
+          rankFp: qualFingerprint(matches),
+          recheck: true,                               // rankings once more on the first refresh
+          built: { gzip, etag: body.etag },
+          savedEtag: body.etag,
+        });
+        n++;
+      } catch (err) {
+        log.warn?.(`[live] saved copy ${rowKey} unreadable: ${err.message}`);
+      }
+    }
+    counts.restored += n;
+    return n;
+  }
+
+  /**
+   * A live division's matches when RobotEvents was asked for them within
+   * maxAgeMs, else null: the background sync uses them instead of fetching.
+   */
+  function recentMatches(eventId, divisionId, maxAgeMs = RECENT_FOR_SYNC) {
+    const st = divisions.get(`${eventId}:${divisionId}`);
+    if (!st?.built || st.checkedAt == null || now() - st.checkedAt > maxAgeMs) return null;
+    counts.syncReused++;
+    return JSON.parse(gunzipSync(st.built.gzip).toString()).matches;
   }
 
   function stats() {
@@ -537,6 +695,9 @@ export function createLive({
       hotTtlMs: hotTtl(byTier.hot, budgetPerMin),
       events: events.size,
       clients: clients.size,
+      finished: finished.size,
+      watchers: watchers.size,
+      storeAttached: !!store,
     };
   }
 
@@ -545,6 +706,11 @@ export function createLive({
     notModified,
     tick,
     stats,
+    save,
+    restore,
+    recentMatches,
+    /** Where copies are saved: { save(rows), load() } (see createLiveStore). */
+    attachStore(s) { store = s; },
     start() {
       if (!timer) {
         timer = setInterval(tick, tickMs);
@@ -554,6 +720,27 @@ export function createLive({
     stop() {
       clearInterval(timer);
       timer = null;
+    },
+  };
+}
+
+/**
+ * Saved live copies in the API cache table (re_cache), under live:event:division.
+ * Rows expire after SAVE_KEEP; reClient's daily prune removes them a week later.
+ */
+export function createLiveStore(pool) {
+  return {
+    async save(rows) {
+      await pool.query(
+        `INSERT INTO re_cache (key, body, fetched_at, expires_at)
+         SELECT r->>'key', r->'body', now(), now() + $2::interval FROM jsonb_array_elements($1::jsonb) r
+         ON CONFLICT (key) DO UPDATE SET body = EXCLUDED.body, fetched_at = now(), expires_at = EXCLUDED.expires_at`,
+        [JSON.stringify(rows), SAVE_KEEP]);
+    },
+    async load() {
+      const { rows } = await pool.query(
+        `SELECT key, body FROM re_cache WHERE key LIKE 'live:%' AND expires_at > now()`);
+      return rows;
     },
   };
 }

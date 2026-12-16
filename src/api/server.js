@@ -26,7 +26,7 @@ import { re, ReError } from './services/reClient.js';
 import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
-import { createLive, LiveError } from './services/live.js';
+import { createLive, createLiveStore, LiveError } from './services/live.js';
 import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
 
 // Background sync of current-season events (services/eventSync.js); created
@@ -645,6 +645,8 @@ async function initializeDatabase() {
     // Cache of VEX API answers (services/reClient.js)
     re.attachPool(pool);
     await re.ensureSchema();
+    // Live results' copies are saved there too (loaded again after a deploy)
+    live.attachStore(createLiveStore(pool));
 
     // Mirror of current-season events (services/eventSync.js)
     eventSync = createEventSync({
@@ -658,6 +660,8 @@ async function initializeDatabase() {
       onResults: (ev, program, matches) => program === 'VRC'
         ? saveEventStats(pool, { sku: ev.sku, seasonId: ev.season?.id ?? null, start: ev.start ?? null }, matches)
         : null,
+      // Divisions the live results refreshed in the last 5 min are not fetched again
+      liveMatches: (eventId, divisionId) => live.recentMatches(eventId, divisionId),
     });
     await eventSync.ensureSchema();
 
@@ -840,7 +844,7 @@ app.post('/api/admin/event-sync/seasons', authenticateToken, requireRole('admin'
 // VEX API client: quota queue and cache statistics
 app.get('/api/admin/re-cache/stats', authenticateToken, requireRole('admin'), async (req, res) => {
   try {
-    res.json({ client: re.stats(), cache: await re.dbStats(), live: live.stats() });
+    res.json({ client: re.stats(), cache: await re.dbStats(), live: { ...live.stats(), enabled: process.env.LIVE_API !== 'off' } });
   } catch (error) {
     console.error('Error reading VEX API cache stats:', error);
     res.status(500).json({ error: 'Error reading VEX API cache stats' });
@@ -1189,8 +1193,14 @@ async function startServer() {
         console.log(`[event-sync] started: one round a minute, up to ${process.env.EVENT_SYNC_BUDGET || 60} background API calls each`);
       }
 
-      // Live results: refresh watched divisions as they come due
-      if (process.env.LIVE_API !== 'off') live.start();
+      // Live results: load the copies saved before this deploy, then refresh
+      // watched divisions as they come due
+      if (process.env.LIVE_API !== 'off') {
+        live.restore()
+          .then(n => console.log(`[live] loaded ${n} saved division copies`))
+          .catch(err => console.warn(`[live] loading saved copies failed: ${err.message}`));
+        live.start();
+      }
 
       // Drop VEX API cache entries that expired more than a week ago
       cron.schedule('30 4 * * *', async () => {

@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { SKILLS_PROGRAMS, formatSeasonName, programLabel, type SkillsProgram } from '@/lib/seasons';
 import { EventSyncCard } from '@/components/admin/EventSyncCard';
+import { LiveResultsCard } from '@/components/admin/LiveResultsCard';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -324,6 +325,9 @@ function SkillsDataContent() {
         authFetch={authFetch}
         enabled={!!token}
       />
+
+      {/* Live results (GET /api/events/:id/live) */}
+      <LiveResultsCard authFetch={authFetch} enabled={!!token} />
     </div>
   );
 }

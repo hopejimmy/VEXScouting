@@ -35,6 +35,8 @@ interface EventSyncStatus {
     lists: number;
     events: number;
     errors: number;
+    /** Live divisions taken from the live results instead of fetched. */
+    liveReused?: number;
     stoppedBy: 'done' | 'budget' | 'error';
     error: string | null;
   } | null;
@@ -150,6 +152,7 @@ export function EventSyncCard({ program, seasons, authFetch, enabled }: EventSyn
             {tick
               ? <>Last round {formatDateTime(tick.finishedAt)}: {tick.calls} API calls, {tick.events} events
                   {tick.lists > 0 && `, ${tick.lists} season lists`}
+                  {(tick.liveReused ?? 0) > 0 && `, ${tick.liveReused} divisions from live results`}
                   {tick.errors > 0 && <span className="text-red-700">, {tick.errors} failed</span>} ({STOPPED_BY[tick.stoppedBy]}
                   {tick.error && `: ${tick.error}`}).</>
               : 'No round has run yet since the server started.'}
