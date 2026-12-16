@@ -1,8 +1,8 @@
 'use client';
 
 // Scouting one event: every registered team with my rating, tags and notes;
-// for VRC a pick list for alliance selection. Used by /scout/[eventId]; takes
-// the event from props instead of the URL.
+// for VRC a pick list for alliance selection. Used by /scout/[eventId] and the
+// event hub's Scouting tab; takes the event from props instead of the URL.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -35,9 +35,15 @@ export interface ScoutEventViewProps {
   season?: string;
   /** The event's name from the link, until the event loads */
   eventName?: string | null;
+  /** False where the page shows the event's name itself (the event hub) */
+  showTitle?: boolean;
+  /** Where "Event rankings" goes (default: the rankings page) */
+  rankingsHref?: string;
 }
 
-export function ScoutEventView({ eventId, matchType: urlMatchType, season, eventName: eventNameParam = null }: ScoutEventViewProps) {
+export function ScoutEventView({
+  eventId, matchType: urlMatchType, season, eventName: eventNameParam = null, showTitle = true, rankingsHref: rankingsHrefProp,
+}: ScoutEventViewProps) {
   const scouting = useScouting();
   const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, 'All', undefined, season, true);
   const matchType: ScoutProgram = (data?.matchType ?? urlMatchType) === 'VEXIQ' ? 'VEXIQ' : 'VRC';
@@ -143,17 +149,19 @@ export function ScoutEventView({ eventId, matchType: urlMatchType, season, event
     });
   };
 
-  const rankingsHref = `/event-rankings/${eventId}?${new URLSearchParams({ matchType, ...(season ? { season } : {}), ...(data?.eventName ? { eventName: data.eventName } : {}) })}`;
+  const rankingsHref = rankingsHrefProp ?? `/event-rankings/${eventId}?${new URLSearchParams({ matchType, ...(season ? { season } : {}), ...(data?.eventName ? { eventName: data.eventName } : {}) })}`;
   const nextPick = pickList.find(t => !taken.includes(t));
 
   return (
     <>
     <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
-        <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">
-          {data?.eventName ?? ev?.eventName ?? eventNameParam ?? `Event ${eventId}`}
-        </h1>
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-gray-600">
+        {showTitle && (
+          <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">
+            {data?.eventName ?? ev?.eventName ?? eventNameParam ?? `Event ${eventId}`}
+          </h1>
+        )}
+        <div className={`${showTitle ? 'mt-1 ' : ''}flex flex-wrap items-center gap-2 text-sm text-gray-600`}>
           <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">{vrc ? 'VRC' : 'VEX IQ'}</span>
           {data?.eventStart && <span>{new Date(data.eventStart).toLocaleDateString()}</span>}
           {data && <span>{notedCount} of {teams.length} teams noted</span>}

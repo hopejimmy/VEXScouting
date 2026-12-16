@@ -116,10 +116,24 @@ const sameTeam = (a: FollowedTeam | null | undefined, b: FollowedTeam | null | u
  * default. At an event it sets that event's pick and, for a team, the default
  * too (the last pick is followed at the next event). Returns the same store
  * when nothing changes.
+ *
+ * Stop following without an event (the team page) means everywhere: the
+ * events where that team was picked lose their pick too. Following another
+ * team without an event leaves event picks alone (a choice made at an event
+ * stays; the event's switcher changes it).
  */
 export function follow(s: MyTeamStore, program: MyTeamProgram, team: FollowedTeam | null, eventId?: string | number): MyTeamStore {
   const t = team ? cleanTeam(team) : null;
   if (team && !t) return s;
+  if (eventId === undefined && !t) {
+    const old = s.default[program];
+    if (!old) return s;
+    const def = { ...s.default };
+    delete def[program];
+    const byEvent = Object.fromEntries(Object.entries(s.byEvent)
+      .filter(([, p]) => !(p.program === program && p.team?.number === old.number)));
+    return { ...s, default: def, byEvent };
+  }
   let next = s;
   if (eventId !== undefined) {
     const id = String(eventId);

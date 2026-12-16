@@ -1,0 +1,379 @@
+'use client';
+
+// The event hub: one page per event with the event's header, the team followed
+// at this event ("Following: 1234A ▾"), a division picker and tabs: Teams (the
+// event's teams ranked), My team (the team's matches) and Scouting.
+// URL: /matches/[eventId]?tab=&team=&division=&returnUrl= (see lib/eventHub.ts).
+
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
+import { ArrowLeft, CalendarDays, ChevronDown, Loader2, MapPin, UserCheck, UserPlus, Users } from 'lucide-react';
+import { Header } from '@/components/navigation/Header';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { EventRankingsView } from '@/components/event/EventRankingsView';
+import { ScoutEventView } from '@/components/event/ScoutEventView';
+import { TeamEventView } from '@/components/event/TeamEventView';
+import { TeamSwitcher } from '@/components/event/hub/TeamSwitcher';
+import { useEventDetails, useTeamDivision, type EventDetails } from '@/hooks/useEventDetails';
+import { useEventRankings } from '@/hooks/useEventRankings';
+import { useMyTeam } from '@/contexts/MyTeamContext';
+import { useFavorites } from '@/contexts/FavoritesContext';
+import {
+  ALL_DIVISIONS, HUB_TABS, defaultTab, hubFollowed, hubHref, localDate, myTeamsHere, parseHubParams, rankingToTeam,
+  type HubParams, type HubTab,
+} from '@/lib/eventHub';
+import { formatDates, formatPlace, localDateKey } from '@/lib/matches';
+import type { FollowedTeam } from '@/lib/myTeam';
+import type { EventRanking } from '@/types/skills';
+
+export default function EventHubPage() {
+  return (
+    <div className="min-h-screen">
+      <Header />
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+        <Suspense fallback={<HubSkeleton />}>
+          <EventHub />
+        </Suspense>
+      </main>
+    </div>
+  );
+}
+
+function EventHub() {
+  const eventId = String(useParams().eventId ?? '');
+  const params = parseHubParams(useSearchParams());
+  const valid = /^\d{1,9}$/.test(eventId);
+  const { data: ev, error, refetch, isFetching } = useEventDetails(eventId);
+  const back = <BackLink returnUrl={params.returnUrl} />;
+
+  if (!valid || error?.status === 404 || error?.status === 400) {
+    return (
+      <>
+        {back}
+        <Card className="border-dashed">
+          <CardContent className="p-10 text-center">
+            <h1 className="text-xl font-semibold text-gray-900">Event not found</h1>
+            <p className="mt-2 text-gray-600">This link doesn&apos;t lead to a VRC or VEX IQ event on RobotEvents.</p>
+            <Button asChild className="mt-4"><Link href="/matches">Find events</Link></Button>
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+  if (error) {
+    return (
+      <>
+        {back}
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="p-8 text-center">
+            <h1 className="text-lg font-semibold text-red-900">Could not load this event</h1>
+            <p className="mt-1 text-red-700">{error.message}</p>
+            <Button variant="outline" className="mt-4 bg-white" onClick={() => refetch()} disabled={isFetching}>Try again</Button>
+          </CardContent>
+        </Card>
+      </>
+    );
+  }
+  if (!ev) return <>{back}<HubSkeleton /></>;
+  return <Hub ev={ev} params={params} back={back} />;
+}
+
+function BackLink({ returnUrl }: { returnUrl: string | null }) {
+  const toList = !returnUrl || returnUrl.startsWith('/matches');
+  return (
+    <Link href={returnUrl ?? '/matches'} className="mb-4 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900">
+      <ArrowLeft className="h-4 w-4" aria-hidden="true" />{toList ? 'Matches' : 'Back'}
+    </Link>
+  );
+}
+
+const PROGRAM_LABEL = { VRC: 'VRC', VEXIQ: 'VEX IQ' } as const;
+const badge = 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium';
+
+function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: React.ReactNode }) {
+  const router = useRouter();
+  const eventId = String(ev.id);
+  const program = ev.matchType;
+  const season = ev.season?.id != null ? String(ev.season.id) : undefined;
+  const myTeam = useMyTeam();
+  const { favorites, isFavorite, addToFavorites } = useFavorites();
+  const [today, setToday] = useState<string | null>(null);
+  useEffect(() => setToday(localDateKey()), []);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [askFavorite, setAskFavorite] = useState<string | null>(null);   // the team just picked
+
+  // Every registered team (shared with the Scouting tab: same query)
+  const teamsQ = useEventRankings(eventId, program, 'All', undefined, season, true);
+  const teams = teamsQ.data?.rankings;
+  const attending = useMemo(() => (teams ? new Set(teams.map(t => t.teamNumber.toUpperCase())) : null), [teams]);
+  const teamRow = (n: string): EventRanking | undefined => teams?.find(t => t.teamNumber.toUpperCase() === n);
+
+  // Who is followed here, and which team the page shows (a shared link may name another)
+  const entry = myTeam.store.byEvent[eventId];
+  const pick = entry && entry.program === program ? entry.team : undefined;
+  const programTeam = myTeam.store.default[program] ?? null;
+  const favs = useMemo(() => favorites.filter(f => f.matchType === program)
+    .map(f => ({ number: f.teamNumber.toUpperCase(), name: f.teamName ?? '' })), [favorites, program]);
+  const followed = hubFollowed({ pick, def: programTeam, favorites: favs, attending });
+  // Names from the event's list where the stored one is empty (a team followed by number only)
+  const mine = myTeamsHere(followed, favs, attending).map(t => (t.name ? t : { ...t, name: teamRow(t.number)?.teamName ?? '' }));
+  const viewed = params.team ?? followed?.number ?? null;
+  const viewing = params.team && params.team !== followed?.number ? params.team : null;
+
+  // Division: the link's, else the viewed team's (multi-division events); ALL_DIVISIONS = every team
+  const divisions = ev.divisions ?? [];
+  const multi = divisions.length > 1;
+  const teamDiv = useTeamDivision(ev, viewed);
+  const explicitAll = params.division === ALL_DIVISIONS;
+  const chosen = params.division ? divisions.find(d => d.id === params.division) ?? null : null;
+  const division = explicitAll ? null : chosen ?? (multi ? teamDiv.division : null);
+  const divisionPending = multi && !explicitAll && !chosen && teamDiv.pending;
+
+  const start = localDate(ev.start);
+  const end = localDate(ev.end) || start;
+  const started = !!today && !!start && today >= start;
+  // Without a tab in the link, wait for the event's teams before choosing My team or Teams
+  // (my team may not be at this event), so the page doesn't jump from one to the other
+  const tabUnsure = !params.tab && !params.team && pick === undefined && started && !attending && !teamsQ.isError;
+  const tab: HubTab = params.tab ?? defaultTab(start, today ?? '', !!viewed);
+  const ready = myTeam.loaded && today !== null && !tabUnsure;
+
+  const href = (p: Partial<HubParams>) => hubHref(eventId, { returnUrl: params.returnUrl, ...p });
+  const tabHref = (t: HubTab) => href({ tab: t, team: params.team, division: params.division });
+
+  const onPick = (team: FollowedTeam | null) => {
+    myTeam.setFollowed(program, team, eventId);
+    setSwitcherOpen(false);
+    setAskFavorite(team && !isFavorite(team.number, program) && !myTeam.hasDeclinedFavorite(team.number, program) ? team.number : null);
+    // The page now shows the picked team, in its division, on the same tab
+    router.replace(href({ tab }), { scroll: false });
+  };
+  const showPrompt = !!askFavorite && followed?.number === askFavorite && !isFavorite(askFavorite, program);
+
+  const place = formatPlace({ city: ev.location?.city ?? null, region: ev.location?.region ?? null, country: ev.location?.country ?? null });
+  const status = !today || !start ? null : today > end ? 'Past' : today >= start ? (start === end ? 'Today' : 'On now') : null;
+
+  return (
+    <>
+      {back}
+      <div className="mb-4">
+        <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">{ev.name}</h1>
+        <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600">
+          <span className="inline-flex items-center gap-1"><CalendarDays className="h-4 w-4" aria-hidden="true" />{formatDates(start, end, today ?? '')}</span>
+          {place && <span className="inline-flex items-center gap-1"><MapPin className="h-4 w-4" aria-hidden="true" />{place}</span>}
+          {ev.teamCount != null && (
+            <span className="inline-flex items-center gap-1"><Users className="h-4 w-4" aria-hidden="true" />{ev.teamCount} team{ev.teamCount === 1 ? '' : 's'}</span>
+          )}
+          {multi && <span>{divisions.length} divisions</span>}
+          <span className={`${badge} ${program === 'VEXIQ' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-blue-200 bg-blue-50 text-blue-700'}`}>
+            {PROGRAM_LABEL[program] ?? program}
+          </span>
+          {status === 'Past' && <span className={`${badge} border-gray-200 bg-gray-50 text-gray-500`}>Past</span>}
+          {status && status !== 'Past' && (
+            <span className={`${badge} border-green-200 bg-green-50 text-green-700`}>
+              <span className="mr-1 h-1.5 w-1.5 rounded-full bg-green-500" aria-hidden="true" />{status}
+            </span>
+          )}
+        </p>
+      </div>
+
+      {myTeam.loaded && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => setSwitcherOpen(true)} aria-haspopup="dialog"
+            aria-label={followed ? `Following ${followed.number} at this event. Change team` : 'Follow a team at this event'}
+            className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm font-medium transition ${followed
+              ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+              : 'border-gray-300 bg-white text-gray-700 hover:border-indigo-300 hover:text-indigo-700'}`}>
+            {followed ? <UserCheck className="h-4 w-4" aria-hidden="true" /> : <UserPlus className="h-4 w-4" aria-hidden="true" />}
+            {followed ? <span>Following: <b>{followed.number}</b></span> : 'Follow a team'}
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+          {viewing && (
+            <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-sm text-amber-800">
+              Viewing <b>{viewing}</b>
+              <button type="button" className="font-semibold text-indigo-700 hover:underline"
+                onClick={() => onPick({ number: viewing, name: teamRow(viewing)?.teamName ?? '' })}>
+                Follow
+              </button>
+            </span>
+          )}
+          {tab === 'teams' && multi && (
+            <label className="ml-auto inline-flex items-center gap-2 text-sm text-gray-700">
+              <span className="sr-only sm:not-sr-only">Division</span>
+              {divisionPending ? (
+                <span className="inline-flex items-center gap-1 text-gray-500"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Finding {viewed}&apos;s division…</span>
+              ) : (
+                <select aria-label="Division" value={division ? String(division.id) : String(ALL_DIVISIONS)}
+                  onChange={e => router.replace(href({ tab, team: params.team, division: Number(e.target.value) }), { scroll: false })}
+                  className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200">
+                  <option value={String(ALL_DIVISIONS)}>All divisions</option>
+                  {divisions.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
+                </select>
+              )}
+            </label>
+          )}
+        </div>
+      )}
+
+      <div aria-live="polite">
+        {showPrompt && askFavorite && (
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm">
+            <p className="text-gray-800">Following {askFavorite}. Add it to your favorites too?</p>
+            <div className="ml-auto flex gap-2">
+              <Button size="sm" variant="outline" className="bg-white" onClick={() => {
+                myTeam.declineFavorite(askFavorite, program);
+                setAskFavorite(null);
+              }}>Not now</Button>
+              <Button size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700" onClick={() => {
+                const row = teamRow(askFavorite) ?? ({ teamNumber: askFavorite, teamName: followed?.name ?? '' } as EventRanking);
+                addToFavorites(rankingToTeam(row, program));
+                setAskFavorite(null);
+              }}>Add</Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <nav aria-label="Event sections" className="-mx-4 mb-6 overflow-x-auto border-b border-gray-200 px-4 sm:mx-0 sm:px-0">
+        <ul className="flex gap-1">
+          {HUB_TABS.map(t => (
+            <li key={t.id}>
+              <Link href={tabHref(t.id)} replace scroll={false} aria-current={ready && tab === t.id ? 'page' : undefined}
+                className={`inline-block whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${ready && tab === t.id
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-gray-600 hover:border-gray-300 hover:text-gray-900'}`}>
+                {t.label}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
+      {!ready ? <ContentSkeleton /> : tab === 'teams' ? (
+        divisionPending ? <ContentSkeleton /> : (
+          <EventRankingsView
+            eventId={eventId}
+            matchType={program}
+            season={season}
+            divisionId={multi && division ? String(division.id) : undefined}
+            divisionName={multi ? division?.name ?? null : null}
+            eventName={ev.name}
+            highlightTeam={viewed ?? undefined}
+            showTitle={false}
+            scoutHref={tabHref('scouting')}
+          />
+        )
+      ) : tab === 'team' ? (
+        <MyTeamTab
+          ev={ev} viewed={viewed} programTeam={programTeam} attending={attending}
+          division={multi ? teamDiv.division : divisions[0] ?? null} divisionPending={multi && teamDiv.pending}
+          season={season} onChoose={() => setSwitcherOpen(true)}
+          teamsHref={href({ tab: 'teams', team: params.team, division: ALL_DIVISIONS })}
+          rankingsHref={tabHref('teams')}
+        />
+      ) : (
+        <ScoutEventView eventId={eventId} matchType={program} season={season} eventName={ev.name}
+          showTitle={false} rankingsHref={tabHref('teams')} />
+      )}
+
+      <TeamSwitcher open={switcherOpen} onOpenChange={setSwitcherOpen} teams={teams} teamsError={teamsQ.isError}
+        followed={followed} mine={mine} onPick={onPick} />
+    </>
+  );
+}
+
+function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPending, season, onChoose, teamsHref, rankingsHref }: {
+  ev: EventDetails;
+  viewed: string | null;
+  programTeam: FollowedTeam | null;
+  attending: ReadonlySet<string> | null;
+  division: { id: number; name: string } | null;
+  divisionPending: boolean;
+  season?: string;
+  onChoose: () => void;
+  teamsHref: string;
+  rankingsHref: string;
+}) {
+  const choose = <Button className="mt-4" onClick={onChoose}>Choose a team</Button>;
+  if (!viewed) {
+    const away = programTeam && attending && !attending.has(programTeam.number);
+    return (
+      <Card className="border-dashed">
+        <CardContent className="p-10 text-center">
+          <p className="text-gray-700">
+            {away ? `Your team ${programTeam.number} isn't registered for this event. ` : ''}
+            Follow a team at this event to see its matches here.
+          </p>
+          {choose}
+        </CardContent>
+      </Card>
+    );
+  }
+  if (attending && !attending.has(viewed)) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="p-10 text-center">
+          <p className="text-gray-700">{viewed} isn&apos;t registered for this event.</p>
+          {choose}
+        </CardContent>
+      </Card>
+    );
+  }
+  if (divisionPending) {
+    return (
+      <div className="space-y-3" aria-busy="true">
+        <p className="inline-flex items-center gap-2 text-sm text-gray-600"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Finding {viewed}&apos;s division…</p>
+        <ContentSkeleton />
+      </div>
+    );
+  }
+  if (!division) {
+    return (
+      <Card className="border-dashed">
+        <CardContent className="p-10 text-center">
+          <p className="text-gray-700">{viewed}&apos;s division isn&apos;t known yet: division lists come out with the match schedule.</p>
+          <Button asChild variant="outline" className="mt-4"><Link href={teamsHref} replace scroll={false}>See all teams</Link></Button>
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <TeamEventView
+      key={viewed}
+      teamNumber={viewed}
+      eventId={String(ev.id)}
+      divisionId={String(division.id)}
+      divisionName={division.name}
+      matchType={ev.matchType}
+      season={season}
+      eventName={ev.name}
+      eventStart={ev.start}
+      eventEnd={ev.end}
+      showTitle={false}
+      rankingsHref={rankingsHref}
+    />
+  );
+}
+
+function ContentSkeleton() {
+  return (
+    <div className="space-y-4" aria-hidden="true">
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-64 w-full" />
+    </div>
+  );
+}
+
+function HubSkeleton() {
+  return (
+    <div className="space-y-4" aria-hidden="true">
+      <Skeleton className="h-9 w-3/4" />
+      <Skeleton className="h-5 w-1/2" />
+      <Skeleton className="h-8 w-48" />
+      <ContentSkeleton />
+    </div>
+  );
+}

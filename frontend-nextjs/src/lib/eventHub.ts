@@ -1,0 +1,137 @@
+// The event hub (/matches/[eventId]): one page per event with tabs. What the
+// URL asks for (tab, team, division, way back), links into the hub, the
+// default tab and who is followed there. Pure functions only, unit tested
+// with `node --test` (eventHub.test.ts).
+
+import { isDateKey } from './matches.ts';
+import type { FollowedTeam } from './myTeam.ts';
+import type { EventRanking, Team } from '@/types/skills';
+
+export type HubTab = 'teams' | 'team' | 'scouting';
+export const HUB_TABS: readonly { id: HubTab; label: string }[] = [
+  { id: 'teams', label: 'Teams' },
+  { id: 'team', label: 'My team' },
+  { id: 'scouting', label: 'Scouting' },
+];
+
+/** `division` value for every team of a multi-division event */
+export const ALL_DIVISIONS = 0;
+
+export interface HubParams {
+  tab: HubTab | null;          // null: the default tab
+  team: string | null;         // a team to view (a shared link); null: the followed team
+  division: number | null;     // null: the viewed team's division (multi-division events); ALL_DIVISIONS: all
+  returnUrl: string | null;    // where Back goes (a page of this site)
+}
+
+const TEAM_NUMBER = /^[0-9A-Z]{1,8}$/;
+const ID = /^\d{1,9}$/;
+
+/**
+ * A way back inside this site only: a path such as "/matches?q=cup", never
+ * another site ("//evil.com", "/\evil.com", "https://…") or a script URL.
+ */
+export function safeReturnUrl(raw: string | null | undefined): string | null {
+  if (!raw || raw.length > 500 || raw[0] !== '/' || raw[1] === '/' || raw[1] === '\\') return null;
+  if (/[\\\u0000-\u001f\u007f]/.test(raw)) return null;
+  return raw;
+}
+
+export function parseHubParams(sp: URLSearchParams): HubParams {
+  const tab = sp.get('tab');
+  const team = (sp.get('team') ?? '').trim().toUpperCase();
+  const division = sp.get('division') ?? '';
+  return {
+    tab: HUB_TABS.some(t => t.id === tab) ? tab as HubTab : null,
+    team: TEAM_NUMBER.test(team) ? team : null,
+    division: ID.test(division) ? Number(division) : null,
+    returnUrl: safeReturnUrl(sp.get('returnUrl')),
+  };
+}
+
+/** A link to the hub; only what is given goes in the URL. */
+export function hubHref(eventId: string | number, p: Partial<HubParams> = {}): string {
+  const sp = new URLSearchParams();
+  if (p.tab) sp.set('tab', p.tab);
+  if (p.team) sp.set('team', p.team.toUpperCase());
+  if (p.division != null) sp.set('division', String(p.division));
+  const back = safeReturnUrl(p.returnUrl);
+  if (back) sp.set('returnUrl', back);
+  const q = sp.toString();
+  return `/matches/${eventId}${q ? `?${q}` : ''}`;
+}
+
+/**
+ * The tab shown when the link names none: before the event's first day the
+ * Teams tab (who is coming); from that day on My team when there is a team to
+ * show, else Teams. (The Live tab takes over from the event day once it exists.)
+ * `startDate` is the event's local start date (YYYY-MM-DD).
+ */
+export function defaultTab(startDate: string, today: string, hasTeam: boolean): HubTab {
+  return hasTeam && isDateKey(startDate) && isDateKey(today) && today >= startDate ? 'team' : 'teams';
+}
+
+/** The event's local date from its start (e.g. "2026-12-18T00:00:00-05:00"). */
+export const localDate = (iso: string | null | undefined) => (iso && isDateKey(iso.slice(0, 10)) ? iso.slice(0, 10) : '');
+
+export interface HubFollowInput {
+  /** The pick made at this event: a team, null (no one), or undefined (no pick made here) */
+  pick: FollowedTeam | null | undefined;
+  /** The program's followed team (the last pick anywhere) */
+  def: FollowedTeam | null;
+  /** My favorites in this event's program */
+  favorites: FollowedTeam[];
+  /** Upper-cased numbers of the event's teams; null while unknown (loading or failed) */
+  attending: ReadonlySet<string> | null;
+}
+
+/**
+ * Who is followed at this event: the pick made here (possibly no one); else
+ * the program's team if it attends; else the only one of my favorites that
+ * attends. While the event's teams are unknown, the program's team.
+ * Nothing is saved by this: only a pick in the hub's switcher is.
+ */
+export function hubFollowed({ pick, def, favorites, attending }: HubFollowInput): FollowedTeam | null {
+  if (pick !== undefined) return pick;
+  if (!attending) return def;
+  if (def && attending.has(def.number)) return def;
+  const here = favorites.filter(f => attending.has(f.number.toUpperCase()));
+  return here.length === 1 ? { number: here[0].number.toUpperCase(), name: here[0].name } : null;
+}
+
+/** My teams at this event, the followed one first, then favorites by number. */
+export function myTeamsHere(followed: FollowedTeam | null, favorites: FollowedTeam[], attending: ReadonlySet<string> | null): FollowedTeam[] {
+  if (!attending) return [];
+  const out = new Map<string, FollowedTeam>();
+  if (followed && attending.has(followed.number)) out.set(followed.number, followed);
+  [...favorites]
+    .map(f => ({ number: f.number.toUpperCase(), name: f.name }))
+    .sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }))
+    .forEach(f => { if (attending.has(f.number) && !out.has(f.number)) out.set(f.number, f); });
+  return [...out.values()];
+}
+
+/** The event's teams matching a search by number or name (number matches first), at most `limit`. */
+export function searchTeams(teams: readonly EventRanking[], query: string, limit = 50): EventRanking[] {
+  const q = query.trim().toLowerCase();
+  const byNumber = (a: EventRanking, b: EventRanking) => a.teamNumber.localeCompare(b.teamNumber, undefined, { numeric: true });
+  if (!q) return [...teams].sort(byNumber).slice(0, limit);
+  const starts = teams.filter(t => t.teamNumber.toLowerCase().startsWith(q)).sort(byNumber);
+  const rest = teams.filter(t => !t.teamNumber.toLowerCase().startsWith(q)
+    && (t.teamNumber.toLowerCase().includes(q) || (t.teamName ?? '').toLowerCase().includes(q))).sort(byNumber);
+  return [...starts, ...rest].slice(0, limit);
+}
+
+/** An event's team as a favorite (the favorites list stores the search page's team shape). */
+export function rankingToTeam(r: EventRanking, matchType: string): Team {
+  return {
+    teamNumber: r.teamNumber, teamName: r.teamName ?? '', organization: r.organization ?? '',
+    eventRegion: r.region ?? '', city: '', country: r.country ?? '', countryRegion: r.region ?? '',
+    grade: r.grade ?? null, rank: r.worldRank ?? null, score: r.combinedScore ?? null,
+    autonomousSkills: r.autonomousSkills ?? null, driverSkills: r.driverSkills ?? null,
+    highestAutonomousSkills: r.highestAutonomousSkills ?? null, highestDriverSkills: r.highestDriverSkills ?? null,
+    highestAutonomousTimestamp: null, highestDriverTimestamp: null,
+    highestAutonomousStopTime: null, highestDriverStopTime: null,
+    matchType,
+  };
+}

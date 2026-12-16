@@ -2,7 +2,7 @@
 
 // Matches: find events (VRC and VEX IQ) — today by default, this weekend, any
 // date, by name, near me — and my teams' events in the next two weeks. Rows open
-// the event's existing pages for now (the event hub comes later).
+// the event hub (/matches/[eventId]).
 
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';

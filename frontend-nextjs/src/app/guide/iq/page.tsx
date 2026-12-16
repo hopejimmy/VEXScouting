@@ -78,7 +78,13 @@ const guide: Guide = {
           <p>
             <b>Near me</b> lists only events within the distance you pick (250 km to start), nearest first, and shows how far away each one is. A name search still finds an event wherever it is. Leagues show only on their session days.
             If you follow a team or have favorites, <b>My teams&apos; events</b> at the top lists where they compete in the next two weeks,
-            and <b>Only events with my teams</b> narrows the list to them. Click an event to see its teams, or a team&apos;s chip to open that team at the event.
+            and <b>Only events with my teams</b> narrows the list to them.
+          </p>
+          <p>
+            Click an event to open its page: <b>Teams</b> ranks every registered team, <b>My team</b> shows your team&apos;s matches and
+            <b> Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
+            are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
+            opens the event page on that team.
           </p>
         </>
       ),

@@ -1,8 +1,8 @@
 'use client';
 
 // An event's teams ranked by strength (VRC) or world skills, with grade filter,
-// stats, CSV export and a link to scouting. Used by /event-rankings/[eventId];
-// takes the event from props instead of the URL.
+// stats, CSV export and a link to scouting. Used by /event-rankings/[eventId]
+// and the event hub's Teams tab; takes the event from props instead of the URL.
 
 import { useState } from 'react';
 import { Trophy, TrendingUp, Users, Download, Tag, ClipboardList } from 'lucide-react';
@@ -30,10 +30,15 @@ export interface EventRankingsViewProps {
   /** Shown instead of the API's name when given */
   eventName?: string | null;
   highlightTeam?: string;
+  /** False where the page shows the event's name itself (the event hub) */
+  showTitle?: boolean;
+  /** Where "Scout this event" goes (default: the scouting page) */
+  scoutHref?: string;
 }
 
 export function EventRankingsView({
   eventId, matchType: urlMatchType, season, divisionId, divisionName = null, eventName: eventNameFromUrl = null, highlightTeam,
+  showTitle = true, scoutHref,
 }: EventRankingsViewProps) {
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
   // The order chosen on the page; by default what the API ranked by
@@ -126,13 +131,17 @@ export function EventRankingsView({
         <div>
           <div className="flex items-start justify-between mb-4">
             <div>
-              <h1 className="text-4xl font-bold text-gray-900 mb-2">
-                {displayEventName}
-              </h1>
+              {showTitle && (
+                <h1 className="text-4xl font-bold text-gray-900 mb-2">
+                  {displayEventName}
+                </h1>
+              )}
               <div className="flex items-center flex-wrap gap-2 text-gray-600">
-                <Badge className="bg-blue-100 text-blue-700 border-blue-200">
-                  {data.matchType}
-                </Badge>
+                {showTitle && (
+                  <Badge className="bg-blue-100 text-blue-700 border-blue-200">
+                    {data.matchType}
+                  </Badge>
+                )}
                 {skillsSeasonName && (
                   <Badge variant="outline" title="World skills rankings are from the event's season">
                     Skills: {skillsSeasonName}
@@ -270,7 +279,7 @@ export function EventRankingsView({
             </CardHeader>
             <CardContent className="space-y-2">
               <Button asChild size="sm" className="w-full">
-                <Link href={`/scout/${eventId}?${new URLSearchParams({ matchType: data.matchType || urlMatchType, ...(season ? { season } : {}), eventName: data.eventName })}`}>
+                <Link href={scoutHref ?? `/scout/${eventId}?${new URLSearchParams({ matchType: data.matchType || urlMatchType, ...(season ? { season } : {}), eventName: data.eventName })}`}>
                   <ClipboardList className="w-4 h-4 mr-2" />
                   {scoutedTeams > 0 ? `Scouting (${scoutedTeams} noted)` : 'Scout this event'}
                 </Link>

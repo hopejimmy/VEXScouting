@@ -61,6 +61,34 @@ test('stop following at one event: no one there, the default stays', () => {
   assert.deepEqual(followedTeam(s, 'VRC', 101), A);
 });
 
+test('stop following on the team page: that team leaves every event pick of its program', () => {
+  let s = follow(emptyStore(), 'VRC', B, 100);        // B picked at 100 (and the default)
+  s = follow(s, 'VRC', A, 200);                       // A picked at 200 (the new default)
+  s = follow(s, 'VRC', A, 300);
+  s = follow(s, 'VRC', null, 400);                    // no one at 400
+  s = follow(s, 'VEXIQ', { number: '1234A', name: 'IQ A' }, 500);   // same number, other program
+  s = follow(s, 'VRC', A);
+  const before = s;
+  s = follow(s, 'VRC', null);
+  assert.equal(followedTeam(s, 'VRC'), null);
+  assert.equal(followedTeam(s, 'VRC', 200), null, 'the pick of A at 200 is gone (no default left either)');
+  assert.equal(s.byEvent['200'], undefined);
+  assert.equal(s.byEvent['300'], undefined);
+  assert.deepEqual(followedTeam(s, 'VRC', 100), B, 'a pick of another team stays');
+  assert.equal(followedTeam(s, 'VRC', 400), null);
+  assert.ok(s.byEvent['400'], '"no one" at an event stays a choice');
+  assert.equal(followedTeam(s, 'VEXIQ', 500)?.number, '1234A', 'the other program keeps its pick');
+  assert.equal(before.byEvent['200']?.team?.number, '1234A', 'the old store is not changed');
+  assert.equal(follow(s, 'VRC', null), s, 'nothing followed: no change');
+});
+
+test('following another team on the team page leaves event picks alone', () => {
+  let s = follow(emptyStore(), 'VRC', A, 100);
+  s = follow(s, 'VRC', B);
+  assert.deepEqual(followedTeam(s, 'VRC', 100), A);
+  assert.deepEqual(followedTeam(s, 'VRC', 200), B);
+});
+
 test('an event pick only counts for its own program', () => {
   let s = follow(emptyStore(), 'VEXIQ', G);
   s = follow(s, 'VRC', A, 100);
