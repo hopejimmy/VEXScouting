@@ -102,7 +102,10 @@ function MatchesView() {
     const base = requested.current ?? window.location.search;
     const cur = normalizeState(parseMatchesParams(new URLSearchParams(base), defaultProgram), hasTeams);
     const url = matchesUrl({ ...cur, ...change(cur) }, defaultProgram);
-    requested.current = url.split('?')[1] ?? '';
+    const query = url.split('?')[1] ?? '';
+    // No change (e.g. the active chip again): nothing to wait for, so nothing to remember
+    if (query === base.replace(/^\?/, '')) return;
+    requested.current = query;
     router.replace(url, { scroll: false });
   };
   const setState = (next: Partial<MatchesState>) => update(() => next);
