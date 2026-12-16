@@ -117,8 +117,9 @@ const sameTeam = (a: FollowedTeam | null | undefined, b: FollowedTeam | null | u
  * too (the last pick is followed at the next event). Returns the same store
  * when nothing changes.
  *
- * Stop following without an event (the team page) means everywhere: the
- * events where that team was picked lose their pick too. Following another
+ * Stop following without an event (the team page) means everywhere: at the
+ * events where that team was picked, no one is followed any more (kept as a
+ * "no one" pick, so the event page doesn't follow it again as a favorite). Following another
  * team without an event leaves event picks alone (a choice made at an event
  * stays; the event's switcher changes it).
  */
@@ -130,8 +131,8 @@ export function follow(s: MyTeamStore, program: MyTeamProgram, team: FollowedTea
     if (!old) return s;
     const def = { ...s.default };
     delete def[program];
-    const byEvent = Object.fromEntries(Object.entries(s.byEvent)
-      .filter(([, p]) => !(p.program === program && p.team?.number === old.number)));
+    const byEvent = Object.fromEntries(Object.entries(s.byEvent).map(([id, p]) =>
+      [id, p.program === program && p.team?.number === old.number ? { ...p, team: null } : p]));
     return { ...s, default: def, byEvent };
   }
   let next = s;

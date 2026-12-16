@@ -15,7 +15,7 @@ import { useEventSearch, useMyTeamsEvents, useNearMe, type EventRow as Row } fro
 import { useDebounce } from '@/hooks/useDebounce';
 import { useMyTeam } from '@/contexts/MyTeamContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
-import { MY_TEAM_PROGRAMS } from '@/lib/myTeam';
+import { MY_TEAM_PROGRAMS, isProgram } from '@/lib/myTeam';
 import {
   AREA_KEY, MAX_QUERY, RADII, RADIUS_KEY, RANGES, isDateKey, localDateKey, matchesUrl, myTeamNumbers, myTeamsAt, myTeamsQuery,
   normalizeState, parseArea, parseMatchesParams, parseRadius, radiusApplies, rangeFor, searchable, searchQuery, widerRadius,
@@ -155,7 +155,8 @@ function MatchesView() {
   const facets = pages[0]?.facets;
   const row = (e: Row) => (
     <EventRow key={e.id} event={e} today={today!} returnUrl={returnUrl}
-      myTeams={myTeamsAt(e, mine)} followed={followedBy[e.matchType] ?? null} />
+      myTeams={myTeamsAt(e, mine)}
+      followed={isProgram(e.matchType) ? myTeam.followed(e.matchType, e.id)?.number ?? null : null} />
   );
 
   return (

@@ -130,6 +130,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   const explicitAll = params.division === ALL_DIVISIONS;
   const chosen = params.division ? divisions.find(d => d.id === params.division) ?? null : null;
   const division = explicitAll ? null : chosen ?? (multi ? teamDiv.division : null);
+  // Looking up the team's division (slow before the schedule is out): Teams shows all divisions meanwhile
   const divisionPending = multi && !explicitAll && !chosen && teamDiv.pending;
 
   const start = localDate(ev.start);
@@ -194,25 +195,28 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
           {viewing && (
             <span className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-sm text-amber-800">
               Viewing <b>{viewing}</b>
-              <button type="button" className="font-semibold text-indigo-700 hover:underline"
-                onClick={() => onPick({ number: viewing, name: teamRow(viewing)?.teamName ?? '' })}>
-                Follow
-              </button>
+              {attending && !attending.has(viewing) ? (
+                <span className="text-amber-700">(not at this event)</span>
+              ) : (
+                <button type="button" className="font-semibold text-indigo-700 hover:underline"
+                  onClick={() => onPick({ number: viewing, name: teamRow(viewing)?.teamName ?? '' })}>
+                  Follow
+                </button>
+              )}
             </span>
           )}
-          {tab === 'teams' && multi && (
+          {ready && tab === 'teams' && multi && (
             <label className="ml-auto inline-flex items-center gap-2 text-sm text-gray-700">
               <span className="sr-only sm:not-sr-only">Division</span>
-              {divisionPending ? (
+              {divisionPending && (
                 <span className="inline-flex items-center gap-1 text-gray-500"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Finding {viewed}&apos;s division…</span>
-              ) : (
-                <select aria-label="Division" value={division ? String(division.id) : String(ALL_DIVISIONS)}
-                  onChange={e => router.replace(href({ tab, team: params.team, division: Number(e.target.value) }), { scroll: false })}
-                  className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200">
-                  <option value={String(ALL_DIVISIONS)}>All divisions</option>
-                  {divisions.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
-                </select>
               )}
+              <select aria-label="Division" value={division ? String(division.id) : String(ALL_DIVISIONS)}
+                onChange={e => router.replace(href({ tab, team: params.team, division: Number(e.target.value) }), { scroll: false })}
+                className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200">
+                <option value={String(ALL_DIVISIONS)}>All divisions</option>
+                {divisions.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
+              </select>
             </label>
           )}
         </div>
@@ -253,7 +257,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
       </nav>
 
       {!ready ? <ContentSkeleton /> : tab === 'teams' ? (
-        divisionPending ? <ContentSkeleton /> : (
+        (
           <EventRankingsView
             eventId={eventId}
             matchType={program}

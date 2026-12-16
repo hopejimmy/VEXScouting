@@ -66,7 +66,9 @@ export function useTeamDivision(event: EventDetails | undefined, team: string | 
         const res = await fetch(`${API_BASE_URL}/api/events/${event!.id}/teams/${encodeURIComponent(team!)}/division?${p}`, { signal: ctrl.signal });
         if (!res.ok) return null;
         const data = await res.json();
-        return data?.divisionId ? { id: Number(data.divisionId), name: data.divisionName || '' } : null;
+        const id = Number(data?.divisionId);
+        // The name from the event's list (the server splits names on commas)
+        return id ? { id, name: divisions.find(d => d.id === id)?.name ?? data.divisionName ?? '' } : null;
       } catch {
         return null;
       } finally {
