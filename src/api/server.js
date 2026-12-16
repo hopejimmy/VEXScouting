@@ -1793,6 +1793,10 @@ app.get('/api/events/:eventId/live', async (req, res) => {
     const retryAfter = error instanceof LiveError ? error.retryAfter : error.status === 503 ? 5 : null;
     if (retryAfter) res.set({ 'Retry-After': String(retryAfter), 'Access-Control-Expose-Headers': 'Retry-After' });
     if (error instanceof LiveError) return res.status(error.status).json({ error: error.message });
+    if (error.status === 504) {
+      res.set({ 'Retry-After': '5', 'Access-Control-Expose-Headers': 'Retry-After' });
+      return res.status(503).json({ error: 'Live results are slow to load, please try again in a moment' });
+    }
     sendVexError(res, error, 'Error fetching live results');
   }
 });

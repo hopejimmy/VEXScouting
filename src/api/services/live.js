@@ -28,10 +28,10 @@
 //     hot interval stretches, and a refresh without budget waits its turn
 //     (all timer refreshes go through the 5 s tick, hottest first);
 //   - first copies (a division nobody watched yet) take a separate, smaller
-//     allowance (a third of the budget, never in debt) and at most
-//     CLIENT_FIRST_MAX per client in 5 min, so new divisions can't starve the
-//     watched ones; a finished event's results are read through the pages'
-//     cache, outside the budget;
+//     allowance (a third of the budget, never in debt; a finished event's
+//     too) and at most CLIENT_FIRST_MAX per client (IP, IPv6 /64) in 5 min,
+//     so new divisions can't starve the watched ones; a finished event's
+//     results are read through the pages' cache, outside the main budget;
 //   - a refresh that takes over a minute (a hung call, or the quota queue
 //     full of page calls) is given up, so the division isn't stuck.
 // Fresh matches and rankings are also stored under the keys the team matches
@@ -145,6 +145,22 @@ export function rankingsDue(st, fp, now, tier) {
 /** Hot refresh interval: a minute, stretched when the budget can't cover every hot division. */
 export function hotTtl(hotCount, budgetPerMin) {
   return Math.max(TTL.hot, Math.ceil((hotCount * CALLS_PER_REFRESH / budgetPerMin) * MINUTE));
+}
+
+/**
+ * The key a client's first copies are counted under: its IP, or for IPv6 its
+ * /64 (one home or phone network commonly holds a whole /64).
+ */
+export function clientKey(ip) {
+  if (!ip) return null;
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map(g => (parseInt(g, 16) || 0).toString(16)).join(':')}::/64`;
 }
 
 /** Whether an If-None-Match header names this ETag (weak comparison). */
@@ -323,20 +339,20 @@ export function createLive({
       const wait = Math.max(5, Math.ceil((c.since + CLIENT_WINDOW - t) / 1000));
       return Promise.reject(new LiveError('Too many new divisions opened at once, please try again in a minute', 429, wait));
     }
-    if (!finished) {
-      refill();
-      if (first ? firstTokens < 1 : tokens < 1) {
-        if (first) {
-          counts.busy++;
-          return Promise.reject(new LiveError('Live results are busy, please try again in a moment', 503));
-        }
-        if (!st.deferred) counts.deferred++;   // once per wait, not once per tick
-        st.deferred = true;
-        return Promise.resolve();
+    // A first copy always takes the first-copy allowance (a finished event's
+    // too: it holds a division slot); timer refreshes of finished events don't happen
+    refill();
+    if (first ? firstTokens < 1 : (!finished && tokens < 1)) {
+      if (first) {
+        counts.busy++;
+        return Promise.reject(new LiveError('Live results are busy, please try again in a moment', 503));
       }
-      if (first) firstTokens -= 1;
-      spend(1);
+      if (!st.deferred) counts.deferred++;   // once per wait, not once per tick
+      st.deferred = true;
+      return Promise.resolve();
     }
+    if (first) firstTokens -= 1;
+    if (!finished) spend(1);
     st.deferred = false;
     if (first && client != null) noteClient(client, t);
     counts.refreshes++;
@@ -435,7 +451,9 @@ export function createLive({
     divisions.set(key, st);
     st.ev = ev;
     st.requestedAt = now();
-    if (!st.built) await firstCopy(st, client);
+    if (!st.built) await firstCopy(st, clientKey(client));
+    // A given-up refresh's late answer settles without data
+    if (!st.built) throw new LiveError('Loading live results, please try again in a few seconds', 503);
     return response(st);
   }
 

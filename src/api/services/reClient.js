@@ -44,6 +44,9 @@ export function createReClient({
   // A live call (response and body) that takes longer is aborted, so a hung
   // connection can't freeze a live division (ReError 504).
   liveTimeoutMs = 20000,
+  // A live call still waiting for a quota slot after this gives up (ReError
+  // 503), so live.js's given-up refreshes don't pile up in the queue.
+  liveWaitMs = 60000,
   memMax = 2000,
   now = Date.now,
 } = {}) {
@@ -84,14 +87,14 @@ export function createReClient({
   }
 
   /**
-   * Wait for a quota slot. User calls give up after userWaitMs (ReError 503);
-   * live and background calls wait their turn (live.js bounds its own calls).
+   * Wait for a quota slot. User calls give up after userWaitMs and live calls
+   * after liveWaitMs (ReError 503); background calls wait their turn.
    */
   function acquire(priority) {
     return new Promise((resolve, reject) => {
       const entry = { resolve, timer: null };
       const queue = priority === 'background' ? waiting.background : priority === 'live' ? waiting.live : waiting.user;
-      if (priority !== 'background' && priority !== 'live') {
+      if (priority !== 'background') {
         entry.timer = setTimeout(() => {
           const i = queue.indexOf(entry);
           if (i >= 0) queue.splice(i, 1);
@@ -101,7 +104,7 @@ export function createReClient({
           }
           stats.busy++;
           reject(new ReError('VEX data service is busy, please try again in a moment', 503));
-        }, userWaitMs);
+        }, priority === 'live' ? liveWaitMs : userWaitMs);
       }
       queue.push(entry);
       if (!pumpTimer) pump();

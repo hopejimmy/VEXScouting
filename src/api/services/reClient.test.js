@@ -305,3 +305,11 @@ test('persistent cache (Postgres)', { skip: !DB_URL && 'set TEST_DATABASE_URL to
   assert.equal(FOREVER, Infinity);
   assert.ok(DAY > 0);
 });
+
+test('a live call waiting longer than liveWaitMs for a quota slot gives up (503)', async () => {
+  const api = fakeApi({ '/a': { data: [] } });
+  const re = client(api.fetchImpl, { perMinute: 1, burst: 1, liveWaitMs: 30 });
+  await re.list('/a', { priority: 'live' });             // takes the only slot
+  await assert.rejects(re.list('/b', { priority: 'live' }), (err) => err instanceof ReError && err.status === 503);
+  assert.equal(api.calls.length, 1);
+});

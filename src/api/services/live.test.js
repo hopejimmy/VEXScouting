@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'zlib';
 import {
-  createLive, classify, qualFingerprint, rankingsDue, hotTtl, etagMatches, isEventDay, eventLocalDate, LiveError, TTL,
+  createLive, classify, qualFingerprint, rankingsDue, hotTtl, etagMatches, isEventDay, eventLocalDate, clientKey, LiveError, TTL,
 } from './live.js';
 
 const MIN = 60 * 1000;
@@ -401,4 +401,40 @@ test('changedAt moves on results, not on schedule changes', async () => {
   live.tick();
   await settle();
   assert.equal(body(await live.get(100, 1)).changedAt, iso(clock.t));
+});
+
+test('client key: IPv4 as is, IPv4-mapped unwrapped, IPv6 by /64', () => {
+  assert.equal(clientKey('203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('::ffff:203.0.113.7'), '203.0.113.7');
+  assert.equal(clientKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
+  assert.equal(clientKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64');
+  assert.equal(clientKey('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(clientKey('2001:0db8:00aa:00bb::1'), clientKey('2001:db8:aa:bb::2'));
+  assert.equal(clientKey(null), null);
+});
+
+test('per client: IPv6 addresses of one /64 share the limit', async () => {
+  const { fake, live } = setup({ clientFirstMax: 1 });
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  await live.get(100, 1, { client: '2001:db8:aa:bb::1' });
+  await assert.rejects(live.get(100, 2, { client: '2001:db8:aa:bb::2' }), (e) => e.status === 429);
+});
+
+test('a first copy waiting on a refresh that is given up gets 503, not a crash', async () => {
+  const { fake, live, clock } = setup({ firstWaitMs: 50 });
+  let release;
+  fake.hang = () => new Promise(r => { release = r; });
+  const waiting = live.get(100, 1);
+  await settle();
+  clock.t += 61 * 1000;
+  live.tick();                                           // given up
+  release();                                             // the late answer settles the wait
+  await assert.rejects(waiting, (e) => e instanceof LiveError && e.status === 503);
+});
+
+test('a finished event\'s first copies also take the first-copy allowance', async () => {
+  const { fake, live } = setup({ t: at('2027-01-10T10:00:00-05:00'), budgetPerMin: 2 });   // allowance of 1
+  fake.data.event = async () => ({ ...EV, divisions: [1, 2].map(id => ({ id })) });
+  await live.get(100, 1);
+  await assert.rejects(live.get(100, 2), (e) => e instanceof LiveError && e.status === 503 && /busy/.test(e.message));
 });
