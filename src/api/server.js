@@ -27,7 +27,7 @@ import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
 import { createLive, createLiveStore, LiveError } from './services/live.js';
-import { createEventExtras, maxAgeFor } from './services/eventExtras.js';
+import { createEventExtras, maxAgeFor, ExtrasBusyError } from './services/eventExtras.js';
 import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
 
 // Background sync of current-season events (services/eventSync.js); created
@@ -1828,12 +1828,19 @@ app.get('/api/events/:eventId/live', async (req, res) => {
 const extras = createEventExtras({
   client: re,
   db: () => pool,
+  tryCharge: (n) => live.tryCharge(n),
   charge: (n) => live.charge(n),
-  storeAwards: (eventId, awards) => {
-    if (!eventSync) throw new Error('event sync not running');
-    return eventSync.storeAwards(eventId, awards);
-  },
+  storeAwards: (eventId, awards) => eventSync.storeAwards(eventId, awards),
+  canStoreAwards: () => !!eventSync?.state.enabled,
 });
+
+function sendExtrasError(res, error, what) {
+  if (error instanceof ExtrasBusyError) {
+    res.set({ 'Retry-After': String(error.retryAfter), 'Access-Control-Expose-Headers': 'Retry-After' });
+    return res.status(503).json({ error: error.message });
+  }
+  sendVexError(res, error, what);
+}
 
 /** The event for the Skills / Awards routes, or a response already sent. */
 async function extrasEvent(req, res) {
@@ -1867,7 +1874,7 @@ app.get('/api/events/:eventId/skills', async (req, res) => {
     res.set('Cache-Control', `public, max-age=${maxAgeFor(ev)}`);
     res.json({ eventId: ev.id, phase: eventPhase(ev), checkedAt: checkedAt ? new Date(checkedAt).toISOString() : null, teams });
   } catch (error) {
-    sendVexError(res, error, 'Error fetching event skills');
+    sendExtrasError(res, error, 'Error fetching event skills');
   }
 });
 
@@ -1879,7 +1886,7 @@ app.get('/api/events/:eventId/awards', async (req, res) => {
     res.set('Cache-Control', `public, max-age=${maxAgeFor(ev)}`);
     res.json({ eventId: ev.id, phase: eventPhase(ev), syncedAt, awards });
   } catch (error) {
-    sendVexError(res, error, 'Error fetching event awards');
+    sendExtrasError(res, error, 'Error fetching event awards');
   }
 });
 

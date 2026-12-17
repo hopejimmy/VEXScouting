@@ -13,15 +13,18 @@
 //     on an event day (skills run all day, apart from matches), 30 min on
 //     other days of a live event, and for good once the event is finished.
 //     Nothing is asked before the event (upcoming: no skills yet).
-//   - Calls for a live event count toward the live budget (live.charge).
+//   - Calls for a live event come out of the live budget, from a small
+//     allowance of their own and only while live results keep a reserve
+//     (live.tryCharge): without room, the copy kept is served however old,
+//     or 503 + Retry-After if there is none yet. One fetch per event at a time.
 //   - The background sync's final sync of an event stores its skills for
 //     good, so a finished event's skills cost no call when viewed.
 //
 // Awards: from the event mirror (re_event_awards, written by the background
 // sync every 30 min while the event is live, and at its final sync). On an
 // event day, a view finding them older than 10 min refreshes them in the
-// background (one shared call, at most every 10 min per event; the next
-// poll gets them). Events not in the mirror (earlier seasons) are read from
+// background (one shared call, at most every 10 min per event, within the
+// live budget, only while the sync writes the mirror; the next poll gets them). Events not in the mirror (earlier seasons) are read from
 // the API through the cache. Only awards with a team winner are listed:
 // RobotEvents lists every award before the ceremony, without winners.
 import { FOREVER, MINUTE, HOUR } from './reClient.js';
@@ -98,35 +101,81 @@ export function maxAgeFor(ev, now = Date.now()) {
   return phase === 'live' && isEventDay(ev, now) ? 60 : 300;
 }
 
+/** Thrown when a live event's skills or awards have no copy yet and the live budget has no room now. */
+export class ExtrasBusyError extends Error {
+  constructor() {
+    super('Busy with live results, please try again in a moment');
+    this.status = 503;
+    this.retryAfter = 30;
+  }
+}
+
 /**
- * @param client       shared VEX API client
- * @param db           () => pg Pool, or null (no mirror: awards from the API)
- * @param charge       (calls) => void: count calls for a live event toward the live budget
- * @param storeAwards  async (eventId, apiAwards) => void: write awards to the mirror (eventSync)
+ * @param client          shared VEX API client
+ * @param db              () => pg Pool, or null (no mirror: awards from the API)
+ * @param tryCharge       (calls) => boolean: room in the live budget for a live event's call (spent when true)
+ * @param charge          (calls) => void: extra pages of a call already allowed
+ * @param storeAwards     async (eventId, apiAwards) => void: write awards to the mirror (eventSync)
+ * @param canStoreAwards  () => boolean: the mirror is being written (no refresh on view otherwise)
  */
-export function createEventExtras({ client, db = () => null, charge = () => {}, storeAwards = null, now = () => Date.now() }) {
-  const counts = { skillsCalls: 0, awardsRefreshes: 0, awardsRefreshErrors: 0, finalSkills: 0 };
+export function createEventExtras({
+  client, db = () => null, tryCharge = () => true, charge = () => {}, storeAwards = null,
+  canStoreAwards = () => !!storeAwards, now = () => Date.now(),
+}) {
+  const counts = {
+    skillsCalls: 0, awardsCalls: 0, staleServed: 0, busy: 0,
+    awardsRefreshes: 0, awardsRefreshDeferred: 0, awardsRefreshErrors: 0, finalSkills: 0,
+  };
   const lastAwardsRefresh = new Map();   // eventId -> ms
+  const inflight = new Map();            // path -> promise of a live fetch
   const pages = (n) => Math.max(1, Math.ceil(n / 250));
   const skillsPath = (ev) => `/events/${ev.id}/skills`;
+  const awardsPath = (ev) => `/events/${ev.id}/awards`;
+
+  /**
+   * { body, at } of a path read through the cache. For a live event a fetch
+   * needs room in the live budget: without it, the copy kept is served
+   * however old, or ExtrasBusyError if there is none. One fetch per path at a time.
+   */
+  async function read(path, { ttl, transform, phase, kind }) {
+    const counted = (items) => {
+      counts[kind] += pages(items.length);
+      return transform(items);
+    };
+    if (phase !== 'live') {
+      const body = await client.get(path, { all: true, ttl, transform: counted });
+      return { body, at: client.fetchedAt(path, { all: true }) };
+    }
+    const kept = await client.peek(path, { all: true });
+    if (kept && kept.expiresAt > now()) return { body: kept.body, at: kept.fetchedAt ?? null };
+    if (inflight.has(path)) return inflight.get(path);
+    if (!tryCharge(1)) {
+      if (kept) {
+        counts.staleServed++;
+        return { body: kept.body, at: kept.fetchedAt ?? null };
+      }
+      counts.busy++;
+      throw new ExtrasBusyError();
+    }
+    const work = client.get(path, {
+      all: true, ttl, priority: 'live',
+      transform: (items) => {
+        if (pages(items.length) > 1) charge(pages(items.length) - 1);
+        return counted(items);
+      },
+    }).then(body => ({ body, at: client.fetchedAt(path, { all: true }) }))
+      .finally(() => inflight.delete(path));
+    inflight.set(path, work);
+    return work;
+  }
 
   /** { teams, checkedAt } for an event (no call before the event). */
   async function skills(ev) {
     const t = now();
     const phase = eventPhase(ev, t);
     if (phase === 'upcoming') return { teams: [], checkedAt: null };
-    const path = skillsPath(ev);
-    const teams = await client.get(path, {
-      all: true,
-      ttl: skillsTtl(ev, t),
-      priority: phase === 'live' ? 'live' : 'user',
-      transform: (items) => {
-        counts.skillsCalls += pages(items.length);
-        if (phase === 'live') charge(pages(items.length));
-        return combineSkills(items);
-      },
-    });
-    return { teams, checkedAt: client.fetchedAt(path, { all: true }) };
+    const { body, at } = await read(skillsPath(ev), { ttl: skillsTtl(ev, t), transform: combineSkills, phase, kind: 'skillsCalls' });
+    return { teams: body, checkedAt: at };
   }
 
   /** The final sync's copy of a finished event's skills, kept for good (background priority). */
@@ -140,13 +189,18 @@ export function createEventExtras({ client, db = () => null, charge = () => {}, 
 
   function refreshAwardsLater(ev) {
     const t = now();
-    if (!storeAwards || t - (lastAwardsRefresh.get(ev.id) ?? 0) < AWARDS_REFRESH) return;
+    if (!storeAwards || !canStoreAwards() || t - (lastAwardsRefresh.get(ev.id) ?? 0) < AWARDS_REFRESH) return;
+    // No room in the live budget now: the next view tries again
+    if (!tryCharge(1)) {
+      counts.awardsRefreshDeferred++;
+      return;
+    }
     lastAwardsRefresh.set(ev.id, t);
     if (lastAwardsRefresh.size > 1000) lastAwardsRefresh.delete(lastAwardsRefresh.keys().next().value);
     counts.awardsRefreshes++;
     (async () => {
-      const items = await client.list(`/events/${ev.id}/awards`, { priority: 'live' });
-      charge(pages(items.length));
+      const items = await client.list(awardsPath(ev), { priority: 'live' });
+      if (pages(items.length) > 1) charge(pages(items.length) - 1);
       await storeAwards(ev.id, items);
     })().catch(err => {
       counts.awardsRefreshErrors++;
@@ -172,14 +226,9 @@ export function createEventExtras({ client, db = () => null, charge = () => {}, 
       }
     }
     if (phase === 'upcoming') return { awards: [], syncedAt: null };
-    const path = `/events/${ev.id}/awards`;
-    const list = await client.get(path, {
-      all: true,
-      ttl: phase === 'finished' ? FOREVER : phase === 'live' && isEventDay(ev, t) ? AWARDS_REFRESH : HOUR,
-      transform: slimEventAwards,
-    });
-    const at = client.fetchedAt(path, { all: true });
-    return { awards: list, syncedAt: at ? new Date(at).toISOString() : null };
+    const ttl = phase === 'finished' ? FOREVER : phase === 'live' && isEventDay(ev, t) ? AWARDS_REFRESH : HOUR;
+    const { body, at } = await read(awardsPath(ev), { ttl, transform: slimEventAwards, phase, kind: 'awardsCalls' });
+    return { awards: body, syncedAt: at ? new Date(at).toISOString() : null };
   }
 
   return { skills, awards, storeFinalSkills, stats: () => ({ ...counts }) };

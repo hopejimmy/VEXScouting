@@ -309,6 +309,30 @@ test('budget: timer refreshes go hottest first and a deferred division is counte
   assert.equal(TTL.hot, MIN);
 });
 
+test('budget: skills / awards calls (tryCharge) take a small allowance and leave a reserve, so watched divisions keep refreshing', async () => {
+  const { fake, live, clock } = setup({ budgetPerMin: 50 });   // main bucket 8.3, reserve 4.2, extras 10 a minute
+  fake.matches = [match(1, null, null, { scheduled: iso(T10 + 8 * MIN) })];   // hot
+  await live.get(100, 1);
+  let allowed = 0;
+  for (let i = 0; i < 20; i++) if (live.tryCharge(1)) allowed++;
+  assert.equal(allowed, 3, 'a burst stops at the reserve (the first copy took one call)');
+  assert.equal(live.stats().extraRefused, 17);
+  clock.t += MIN;                                // the watched division is due; extras try again first
+  await live.get(100, 1);
+  for (let i = 0; i < 20; i++) live.tryCharge(1);
+  live.tick();
+  await settle();
+  assert.equal(fake.divs.length, 2, 'the hot division still refreshed');
+  assert.equal(live.stats().deferred, 0);
+  // Over 10 minutes the extras get about a fifth of the budget, never more
+  let total = 0;
+  for (let m = 0; m < 10; m++) {
+    clock.t += MIN;
+    for (let i = 0; i < 50; i++) if (live.tryCharge(1)) total++;
+  }
+  assert.ok(total <= 10 * 10 + 10, `extras within their allowance (${total})`);
+});
+
 test('budget: new divisions take at most their own allowance, so a watched division keeps refreshing', async () => {
   const { fake, live, clock } = setup({ budgetPerMin: 6 });
   fake.data.event = async () => ({ ...EV, divisions: Array.from({ length: 300 }, (_, i) => ({ id: i + 1 })) });

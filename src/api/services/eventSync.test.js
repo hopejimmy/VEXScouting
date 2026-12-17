@@ -555,7 +555,8 @@ test('the final sync keeps a finished event\'s skills for good; live and upcomin
   const { client, sync } = await setup({ finalSkills: (ev) => extras.storeFinalSkills(ev) });
   extras = createEventExtras({ client, db: () => pool });
   await sync.tick();
-  assert.deepEqual(calls.filter(c => c.endsWith('/skills')), ['/events/1001/skills'], 'only the finished event, once');
+  assert.deepEqual(calls.filter(c => c.endsWith('/skills')), ['/events/1001/skills', '/events/1005/skills'],
+    'only the finished events (1005 is gone: asked first, logged), once each');
   assert.deepEqual(await rows(`SELECT expires_at FROM re_cache WHERE key = 'all:/events/1001/skills'`), [{ expires_at: null }]);
 
   // Viewing it costs no call

@@ -293,6 +293,15 @@ export function createReClient({
     return mem.get(`${all ? 'all' : 'get'}:${path}`)?.fetchedAt ?? null;
   }
 
+  /**
+   * The cached copy of a path whatever its age, without asking the API:
+   * { body, expiresAt, fetchedAt } from memory, else Postgres; null if none.
+   */
+  async function peek(path, { all = false } = {}) {
+    const key = `${all ? 'all' : 'get'}:${path}`;
+    return mem.get(key) ?? (await dbGet(key));
+  }
+
   /** All items of a paginated path, fetched now (not cached). For background sync. */
   function list(path, { priority = 'user' } = {}) {
     return fetchAllPages(path, priority);
@@ -302,6 +311,7 @@ export function createReClient({
     get,
     prime,
     list,
+    peek,
     fetchedAt,
     fetch: limitedFetch,
     stats: () => ({

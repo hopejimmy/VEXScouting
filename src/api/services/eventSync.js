@@ -72,6 +72,7 @@ export const RULES = {
 const countScored = (matches) => matches.filter(isScoredMatch).length;
 
 const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
+const AWARDS_LOCK = 7270001;   // advisory lock class for one event's awards write
 const FIRST_RETRY_MS = 5 * 60 * 1000;
 
 // Due work, most urgent first: live events (stalest results first), events
@@ -253,6 +254,8 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     const c = await pool.connect();
     try {
       await c.query('BEGIN');
+      // The sync and a refresh on view (eventExtras.js) may write the same event at once
+      await c.query('SELECT pg_advisory_xact_lock($1, $2)', [AWARDS_LOCK, eventId]);
       await c.query('DELETE FROM re_event_awards WHERE event_id = $1', [eventId]);
       await c.query(`
         INSERT INTO re_event_awards (event_id, award_id, team_id, team_number, title, award_order, qualifications)
@@ -275,6 +278,16 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
   async function syncEvent(row, summary = null) {
     const ev = row.body;
     try {
+      // The final sync keeps the event's skills for good (not on the weekly
+      // late-results re-checks); first, so a quota stop here costs nothing else
+      if (row.phase === 'finished' && row.awards_due && finalSkills) {
+        try {
+          await finalSkills(ev);
+        } catch (err) {
+          if (err.status === 503 || err.status === 429) throw err;
+          console.warn(`[event-sync] event ${ev.id}: skills not stored: ${err.message}`);
+        }
+      }
       if (row.teams_due) await storeTeams(ev.id, row.program, await data.refreshEventTeams(ev));
       if (row.results_due) {
         let matches = [];
@@ -300,15 +313,6 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         }
       }
       if (row.awards_due) await storeAwards(ev.id, await data.refreshEventAwards(ev));
-      // The final sync keeps the event's skills for good (not on the weekly late-results re-checks)
-      if (row.phase === 'finished' && row.awards_due && finalSkills) {
-        try {
-          await finalSkills(ev);
-        } catch (err) {
-          if (err.status === 503 || err.status === 429) throw err;
-          console.warn(`[event-sync] event ${ev.id}: skills not stored: ${err.message}`);
-        }
-      }
       await pool.query(
         `UPDATE re_events SET error_count = 0, last_error = NULL, retry_after = NULL,
                 final_at = CASE WHEN $2 THEN now() ELSE final_at END
