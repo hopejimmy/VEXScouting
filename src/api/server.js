@@ -27,6 +27,7 @@ import { reData, eventPhase } from './services/reData.js';
 import { createEventSync, SYNC_PROGRAMS } from './services/eventSync.js';
 import { createMirror } from './services/mirror.js';
 import { createLive, createLiveStore, LiveError } from './services/live.js';
+import { createEventExtras, maxAgeFor } from './services/eventExtras.js';
 import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
 
 // Background sync of current-season events (services/eventSync.js); created
@@ -676,6 +677,8 @@ async function initializeDatabase() {
         : null,
       // Divisions the live results refreshed in the last 5 min are not fetched again
       liveMatches: (eventId, divisionId) => live.recentMatches(eventId, divisionId),
+      // A finished event's skills are kept for good at its final sync
+      finalSkills: (ev) => extras.storeFinalSkills(ev),
     });
     await eventSync.ensureSchema();
 
@@ -858,7 +861,7 @@ app.post('/api/admin/event-sync/seasons', authenticateToken, requireRole('admin'
 // VEX API client: quota queue and cache statistics
 app.get('/api/admin/re-cache/stats', authenticateToken, requireRole('admin'), async (req, res) => {
   try {
-    res.json({ client: re.stats(), cache: await re.dbStats(), live: { ...live.stats(), enabled: process.env.LIVE_API !== 'off' } });
+    res.json({ client: re.stats(), cache: await re.dbStats(), live: { ...live.stats(), enabled: process.env.LIVE_API !== 'off' }, extras: extras.stats() });
   } catch (error) {
     console.error('Error reading VEX API cache stats:', error);
     res.status(500).json({ error: 'Error reading VEX API cache stats' });
@@ -1816,6 +1819,67 @@ app.get('/api/events/:eventId/live', async (req, res) => {
       return res.status(503).json({ error: 'Live results are slow to load, please try again in a moment' });
     }
     sendVexError(res, error, 'Error fetching live results');
+  }
+});
+
+// An event's skills ranking and awards, for the hub's Skills and Awards tabs
+// (services/eventExtras.js). Read through the shared cache / the event
+// mirror; Express adds a weak ETag, so a poll that sends If-None-Match gets 304.
+const extras = createEventExtras({
+  client: re,
+  db: () => pool,
+  charge: (n) => live.charge(n),
+  storeAwards: (eventId, awards) => {
+    if (!eventSync) throw new Error('event sync not running');
+    return eventSync.storeAwards(eventId, awards);
+  },
+});
+
+/** The event for the Skills / Awards routes, or a response already sent. */
+async function extrasEvent(req, res) {
+  const { eventId } = req.params;
+  if (!/^\d{1,9}$/.test(eventId)) {
+    res.status(400).json({ error: 'Invalid event ID' });
+    return null;
+  }
+  let ev;
+  try {
+    ev = await reData.event(eventId);
+  } catch (err) {
+    if (err instanceof ReError && err.status === 404) {
+      res.status(404).json({ error: 'Event not found' });
+      return null;
+    }
+    throw err;
+  }
+  if (!ev || !SUPPORTED_PROGRAMS[ev.program?.id]) {
+    res.status(404).json({ error: 'Not a VRC or VEX IQ event' });
+    return null;
+  }
+  return ev;
+}
+
+app.get('/api/events/:eventId/skills', async (req, res) => {
+  try {
+    const ev = await extrasEvent(req, res);
+    if (!ev) return;
+    const { teams, checkedAt } = await extras.skills(ev);
+    res.set('Cache-Control', `public, max-age=${maxAgeFor(ev)}`);
+    res.json({ eventId: ev.id, phase: eventPhase(ev), checkedAt: checkedAt ? new Date(checkedAt).toISOString() : null, teams });
+  } catch (error) {
+    sendVexError(res, error, 'Error fetching event skills');
+  }
+});
+
+app.get('/api/events/:eventId/awards', async (req, res) => {
+  try {
+    const ev = await extrasEvent(req, res);
+    if (!ev) return;
+    const { awards, syncedAt } = await extras.awards(ev);
+    res.set('Cache-Control', `public, max-age=${maxAgeFor(ev)}`);
+    res.json({ eventId: ev.id, phase: eventPhase(ev), syncedAt, awards });
+  } catch (error) {
+    sendVexError(res, error, 'Error fetching event awards');
   }
 });
 

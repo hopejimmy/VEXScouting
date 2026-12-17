@@ -12,7 +12,8 @@
 // A tick runs every minute. It refreshes the season event lists that are due,
 // then syncs the most urgent due events until it has made `budget` background
 // API calls. What is due depends on the event's phase (as in reData.eventPhase):
-//   finished  one final sync (teams, results, awards), then never again --
+//   finished  one final sync (teams, results, awards, and the event's skills
+//             when `finalSkills` is given), then never again --
 //             except results still missing then (no scored match): fetched
 //             again weekly until a month after the event, as some events
 //             upload their results days late
@@ -127,7 +128,7 @@ const DUE_EVENTS_SQL = `
  * @param currentSeasons  async () => ({ VRC: seasonId|null, VEXIQ: seasonId|null })
  * @param budget          background API calls per tick
  */
-export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null, liveMatches = null }) {
+export function createEventSync({ pool, client = defaultClient, data = defaultData, currentSeasons, budget = 60, tickMs = 60 * 1000, onResults = null, liveMatches = null, finalSkills = null }) {
   const state = { enabled: false, running: false, lastTick: null, ticks: 0 };
   let timer = null;
 
@@ -299,6 +300,15 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
         }
       }
       if (row.awards_due) await storeAwards(ev.id, await data.refreshEventAwards(ev));
+      // The final sync keeps the event's skills for good (not on the weekly late-results re-checks)
+      if (row.phase === 'finished' && row.awards_due && finalSkills) {
+        try {
+          await finalSkills(ev);
+        } catch (err) {
+          if (err.status === 503 || err.status === 429) throw err;
+          console.warn(`[event-sync] event ${ev.id}: skills not stored: ${err.message}`);
+        }
+      }
       await pool.query(
         `UPDATE re_events SET error_count = 0, last_error = NULL, retry_after = NULL,
                 final_at = CASE WHEN $2 THEN now() ELSE final_at END
@@ -439,5 +449,5 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     };
   }
 
-  return { ensureSchema, addSeason, syncSeasonList, tick, start, stop, status, state };
+  return { ensureSchema, addSeason, syncSeasonList, tick, start, stop, status, state, storeAwards };
 }

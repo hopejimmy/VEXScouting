@@ -10,6 +10,7 @@ import { createReClient, MINUTE } from './reClient.js';
 import { createReData } from './reData.js';
 import { createEventSync } from './eventSync.js';
 import { createMirror, teamsMaxAgeMs } from './mirror.js';
+import { createEventExtras } from './eventExtras.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -89,7 +90,7 @@ after(async () => { if (pool) await pool.end(); });
 
 const rows = async (sql, params) => (await pool.query(sql, params)).rows;
 
-async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null, liveMatches = null } = {}) {
+async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onResults = null, liveMatches = null, finalSkills = null } = {}) {
   for (const t of ['re_cache', 're_events', 're_event_teams', 're_event_awards', 're_sync_seasons']) {
     await pool.query(`DROP TABLE IF EXISTS ${t}`);
   }
@@ -99,7 +100,7 @@ async function setup({ budget = 1000, current = { VRC: 204, VEXIQ: null }, onRes
   client.attachPool(pool);
   await client.ensureSchema();
   const data = createReData(client);
-  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults, liveMatches });
+  const sync = createEventSync({ pool, client, data, currentSeasons: async () => current, budget, onResults, liveMatches, finalSkills });
   await sync.ensureSchema();
   return { client, data, sync };
 }
@@ -543,4 +544,69 @@ test('mirror: EVENT_SYNC_READS=off sends every read to the API', { skip }, async
   await data.teamEvents(10011, 204, { isCurrentSeason: true });
   assert.deepEqual(calls, ['/teams/10011/events?season[]=204']);
   assert.equal(await off.eventTeams(1002), null);
+});
+
+test('the final sync keeps a finished event\'s skills for good; live and upcoming events and late re-checks do not fetch them', { skip }, async () => {
+  routes['/events/1001/skills'] = [
+    { type: 'driver', rank: 1, score: 50, attempts: 2, team: { id: 10011, name: '1001a', code: 'HS' } },
+    { type: 'programming', rank: 1, score: 20, attempts: 1, team: { id: 10011, name: '1001a', code: 'HS' } },
+  ];
+  let extras;
+  const { client, sync } = await setup({ finalSkills: (ev) => extras.storeFinalSkills(ev) });
+  extras = createEventExtras({ client, db: () => pool });
+  await sync.tick();
+  assert.deepEqual(calls.filter(c => c.endsWith('/skills')), ['/events/1001/skills'], 'only the finished event, once');
+  assert.deepEqual(await rows(`SELECT expires_at FROM re_cache WHERE key = 'all:/events/1001/skills'`), [{ expires_at: null }]);
+
+  // Viewing it costs no call
+  calls.length = 0;
+  const out = await extras.skills(EVENTS[204][0]);
+  assert.equal(out.teams[0].total, 70);
+  assert.deepEqual(calls, []);
+
+  // The weekly late-results re-check does not fetch skills again
+  await pool.query(`UPDATE re_events SET results_synced_at = now() - interval '8 days' WHERE id = 1001`);
+  calls.length = 0;
+  await sync.tick();
+  assert.ok(calls.length && !calls.some(c => c.endsWith('/skills')));
+  delete routes['/events/1001/skills'];
+});
+
+test('a failing skills fetch at the final sync is logged; the event is still final', { skip }, async () => {
+  const warn = console.warn;
+  const warned = [];
+  console.warn = (m) => warned.push(String(m));
+  try {
+    const { sync } = await setup({ finalSkills: async () => { throw Object.assign(new Error('no skills'), { status: 500 }); } });
+    const summary = await sync.tick();
+    assert.equal(summary.errors, 0);
+    assert.deepEqual(await rows('SELECT final_at IS NOT NULL AS final, last_error FROM re_events WHERE id = 1001'),
+      [{ final: true, last_error: null }]);
+    assert.ok(warned.some(m => m.includes('1001') && m.includes('skills not stored')));
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test('event awards come from the mirror without the API; an event not in the mirror is read from the API', { skip }, async () => {
+  const { client, sync } = await setup();
+  await sync.tick();
+  const extras = createEventExtras({ client, db: () => pool, storeAwards: sync.storeAwards });
+  calls.length = 0;
+  const out = await extras.awards(EVENTS[204][0]);
+  assert.deepEqual(out.awards, [{ id: 100101, title: 'Excellence Award', order: 1, qualifications: ['World Championship'], teams: ['1001A', '1001B'] }]);
+  assert.ok(out.syncedAt);
+  assert.deepEqual(calls, []);
+
+  // An earlier season's event, not mirrored: the API, cached for good
+  const old = EVENTS[196][0];
+  const first = await extras.awards(old);
+  assert.deepEqual(first.awards.map(a => a.teams), [['2001A', '2001B']]);
+  assert.deepEqual(calls, ['/events/2001/awards']);
+  await extras.awards(old);
+  assert.equal(calls.length, 1);
+
+  // storeAwards (used by the refresh on view) replaces the event's rows
+  await sync.storeAwards(1001, [{ id: 9, title: 'Design Award', order: 2, qualifications: [], teamWinners: [{ team: { id: 10012, name: '1001b' } }] }]);
+  assert.deepEqual((await extras.awards(EVENTS[204][0])).awards.map(a => [a.title, a.teams]), [['Design Award', ['1001B']]]);
 });

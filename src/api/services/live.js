@@ -46,7 +46,9 @@
 //     copies at once and refreshes them within the main budget instead of
 //     starting over with first copies;
 //   - the background sync reuses a division's matches when the live path
-//     asked RobotEvents for them in the last 5 min (recentMatches).
+//     asked RobotEvents for them in the last 5 min (recentMatches);
+//   - calls made for live events by the Skills and Awards tabs
+//     (eventExtras.js) are spent from the same budget (charge).
 // Fresh matches and rankings are also stored under the keys the team matches
 // and rankings pages read (reData.liveDivision*), so those pages get them too.
 // The backend runs one replica, so in-memory state is enough.
@@ -222,7 +224,7 @@ export function createLive({
   const counts = {
     requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0,
     stuck: 0, clientLimited: 0, watchLimited: 0, full: 0, unavailable: 0, restored: 0, saved: 0, saveErrors: 0,
-    syncReused: 0,
+    syncReused: 0, extraCalls: 0,
   };
   const callTimes = [];
   let timer = null;
@@ -747,6 +749,12 @@ export function createLive({
     save,
     restore,
     recentMatches,
+    /** Calls made for live events elsewhere (event skills, awards): spent from the main budget. */
+    charge(n = 1) {
+      refill();
+      spend(n);
+      counts.extraCalls += n;
+    },
     /** Where copies are saved: { save(rows), load() } (see createLiveStore). */
     attachStore(s) { store = s; },
     start() {
