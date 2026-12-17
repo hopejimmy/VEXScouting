@@ -19,7 +19,10 @@ import {
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
 import { buildBracket } from '@/lib/bracket';
+import { iqFinals } from '@/lib/iqFinals';
 import { Eliminations } from './Bracket';
+import { IqFinalsBoard } from './IqFinals';
+import { ResultSummary } from './ResultSummary';
 import { MatchRow, type TeamMarks } from './MatchRow';
 import { Standings } from './Standings';
 
@@ -144,6 +147,7 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   const bracket = useMemo(() => (program === 'VRC'
     ? buildBracket(data.matches, { done: finished, checkedAt: result.checkedAt, changedAt: data.changedAt ? Date.parse(data.changedAt) : null })
     : null), [data.matches, data.changedAt, program, finished, result.checkedAt]);
+  const finals = useMemo(() => (program === 'VEXIQ' ? iqFinals(data.matches, { done: finished }) : null), [data.matches, program, finished]);
 
   // The segment follows the stage; a choice sticks until the stage changes
   const [choice, setChoice] = useState<{ segment: Segment; stage: Stage } | null>(null);
@@ -190,6 +194,8 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
         </p>
       )}
 
+      <ResultSummary bracket={bracket} finals={finals} rankings={data.rankings} marks={marks} />
+
       {hasFinals && (
         <div role="group" aria-label="Stage" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
           {(['quals', 'finals'] as const).map(s => (
@@ -208,6 +214,14 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
             <Eliminations bracket={bracket} rankings={data.rankings} marks={marks} />
             <details className="group rounded-md border border-gray-200 bg-white" data-testid="live-elim-list">
               <summary className="cursor-pointer select-none px-4 py-2 text-sm font-medium text-gray-700">All elimination matches</summary>
+              <div className="border-t border-gray-100 p-3"><FinalRounds matches={data.matches} program={program} marks={marks} /></div>
+            </details>
+          </>
+        ) : finals ? (
+          <>
+            <IqFinalsBoard finals={finals} rankings={data.rankings} marks={marks} />
+            <details className="group rounded-md border border-gray-200 bg-white" data-testid="live-elim-list">
+              <summary className="cursor-pointer select-none px-4 py-2 text-sm font-medium text-gray-700">All finals matches</summary>
               <div className="border-t border-gray-100 p-3"><FinalRounds matches={data.matches} program={program} marks={marks} /></div>
             </details>
           </>
