@@ -79,6 +79,22 @@ export const isFinalRound = (m: LiveMatch) => !isPractice(m) && !isQualification
  */
 export const matchKey = (m: LiveMatch) => `${m.round}-${m.instance}-${m.matchnum}`;
 
+/**
+ * One copy per match key. RobotEvents pages large divisions (250 a page), so
+ * matches re-created between two page requests can arrive twice. Keeps the
+ * scored copy, else the newer (higher ID) one; order is kept.
+ */
+export function uniqueMatches(ms: LiveMatch[]): LiveMatch[] {
+  const best = new Map<string, LiveMatch>();
+  for (const x of ms) {
+    const k = matchKey(x), cur = best.get(k);
+    if (!cur || (isScored(x) && !isScored(cur)) || (isScored(x) === isScored(cur) && x.id > cur.id)) best.set(k, x);
+  }
+  if (best.size === ms.length) return ms;
+  const keep = new Set(best.values());
+  return ms.filter(x => keep.has(x));
+}
+
 /** Upper-cased team numbers in a match (sitting teams too: they are on the alliance). */
 export function matchTeams(m: LiveMatch): string[] {
   return m.alliances.flatMap(a => a.teams.map(t => (t.team?.name ?? '').toUpperCase())).filter(Boolean);

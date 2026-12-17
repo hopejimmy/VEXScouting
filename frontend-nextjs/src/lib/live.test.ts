@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROUND, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
-  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, defaultSegment, winner, localDay,
+  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, defaultSegment, winner, localDay,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
 
@@ -31,6 +31,17 @@ function m(round: number, matchnum: number, o: {
 const Q = ROUND.qualification;
 const rank = (name: string, r: number, extra: Partial<LiveRanking> = {}): LiveRanking => ({
   rank: r, team: { id: r, name }, wins: 0, losses: 0, ties: 0, wp: 0, ap: 0, sp: 0, high_score: 0, average_points: 0, total_points: 0, ...extra,
+});
+
+test('uniqueMatches: one copy per round-instance-number (re-created between page requests)', () => {
+  const a = m(Q, 1, { at: 0 }), b = m(Q, 2, { at: 5 });
+  const list = [a, b];
+  assert.equal(uniqueMatches(list), list, 'no duplicates: same array');
+  const aNew = { ...a, id: a.id + 500 };
+  assert.deepEqual(uniqueMatches([a, b, aNew]).map(x => x.id), [b.id, aNew.id], 'newer copy kept');
+  const aScored = { ...m(Q, 1, { at: 0, red: 10, blue: 4 }), id: 1 };
+  assert.deepEqual(uniqueMatches([aScored, b, aNew]).map(x => x.id), [1, b.id], 'scored copy beats a newer unscored one');
+  assert.equal(uniqueMatches([a, m(Q, 1, { instance: 2 })]).length, 2, 'instance is part of the key');
 });
 
 test('isScored: scored flag, or any score above 0 (VEX IQ leaves scored false)', () => {

@@ -1,5 +1,5 @@
 import { useQuery, type QueryState } from '@tanstack/react-query';
-import { polls, pollGap, retryDelay, retryable, type LiveDivision } from '@/lib/live';
+import { polls, pollGap, retryDelay, retryable, uniqueMatches, type LiveDivision } from '@/lib/live';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -71,6 +71,7 @@ async function load(eventId: string, divisionId: number | null, signal: AbortSig
   } catch {
     throw new LiveLoadError('Could not read the live results', 500, null);
   }
+  if (Array.isArray(data.matches)) data = { ...data, matches: uniqueMatches(data.matches) };
   const now = Date.now();
   const checked = Date.parse(res.headers.get('X-Checked-At') ?? '');
   const next = Date.parse(res.headers.get('X-Next-Update-At') ?? '');
