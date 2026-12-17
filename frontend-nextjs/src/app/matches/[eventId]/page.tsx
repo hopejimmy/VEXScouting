@@ -171,7 +171,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
   // The event's skills ranking and awards: their tabs show once they exist
   const skillsQ = useEventSkills(eventId, ready && tab === 'skills');
-  const awardsQ = useEventAwards(eventId);
+  const awardsQ = useEventAwards(eventId, ready && tab === 'awards');
   const awards = awardsQ.data?.data.awards ?? NO_AWARDS;
   const hasSkills = !!skillsQ.data?.data.teams.length;
   const viewedAwards = awardsOf(awards, viewed);

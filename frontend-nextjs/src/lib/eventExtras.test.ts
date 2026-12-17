@@ -21,6 +21,10 @@ test('awardName / awardShort: without the program suffix', () => {
   assert.equal(awardShort('Robot Skills Champion (IQ)'), 'Robot Skills Champion');
   assert.equal(awardShort('Tournament Champions (V5)'), 'Tournament Champions');
   assert.equal(awardShort('Award (V5)'), 'Award', 'never empty');
+  assert.equal(awardShort('Excellence Award - Middle School (IQ)'), 'Excellence - Middle School', 'grade kept');
+  assert.equal(awardName('Excellence Award (Middle School)'), 'Excellence Award (Middle School)', 'only program codes are dropped');
+  assert.equal(awardName('Design Award (Division 2) (V5)'), 'Design Award (Division 2)');
+  assert.equal(awardName('Excellence Award (vexu)'), 'Excellence Award');
 });
 
 test('qualifiesFor: one, two or more qualifications; none is null', () => {

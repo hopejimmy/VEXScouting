@@ -45,11 +45,18 @@ export interface EventAwards {
   awards: EventAward[];
 }
 
-/** The award's name without RobotEvents' program suffix: "Excellence Award (VIQRC/VEXU)" → "Excellence Award". */
-export const awardName = (title: string) => title.replace(/\s*\([^()]*\)\s*$/, '').trim() || title.trim();
+// RobotEvents' program codes at the end of a title: "(V5)", "(IQ)", "(VIQRC/VEXU)"; any other
+// bracket (a grade or division, should an event name awards that way) is kept
+const PROGRAM_SUFFIX = /\s*\((?:V5|V5RC|VRC|IQ|VIQ|VIQRC|VIQC|VEXU|VURC|VAIRC|ADC|WORKSHOP)(?:\s*\/\s*[A-Z0-9]+)*\)\s*$/i;
 
-/** A short name for a chip: "Excellence Award (V5)" → "Excellence", "Robot Skills Champion (IQ)" → "Robot Skills Champion". */
-export const awardShort = (title: string) => awardName(title).replace(/\s+Award$/i, '').trim() || awardName(title);
+/** The award's name without RobotEvents' program suffix: "Excellence Award (VIQRC/VEXU)" → "Excellence Award". */
+export const awardName = (title: string) => title.replace(PROGRAM_SUFFIX, '').trim() || title.trim();
+
+/**
+ * A short name for a chip: "Excellence Award (V5)" → "Excellence", "Robot Skills Champion (IQ)" →
+ * "Robot Skills Champion", "Excellence Award - Middle School (IQ)" → "Excellence - Middle School".
+ */
+export const awardShort = (title: string) => awardName(title).replace(/\s+Award\b/i, '').trim() || awardName(title);
 
 /** "Qualifies for World Championship", "Qualifies for State Championship and World Championship"; null when none. */
 export function qualifiesFor(quals: readonly string[]): string | null {

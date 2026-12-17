@@ -78,11 +78,15 @@ export function EventSkillsView({ q, marks, teamHref }: {
             <table className="w-full text-sm" aria-label="Skills ranking">
               <thead className="border-b border-gray-200">
                 <tr>
-                  <th className={th} scope="col" title={shown ? `Place in ${gradeLabel(shown)} (event rank)` : 'Event skills rank'}>#</th>
+                  <th className={th} scope="col" title={shown ? `Place in ${gradeLabel(shown)} (event rank)` : 'Event skills rank'}>
+                    <span aria-hidden="true">#</span><span className="sr-only">{shown ? `Place in ${gradeLabel(shown)}` : 'Rank'}</span>
+                  </th>
                   <th className={th} scope="col">Team</th>
                   <th className={th} scope="col" title="Best driver + best autonomous">Total</th>
                   <th className={th} scope="col" title="Best driver score (attempts)">Driver</th>
-                  <th className={th} scope="col" title="Best autonomous coding score (attempts)">Auton</th>
+                  <th className={th} scope="col" title="Best autonomous coding score (attempts)">
+                    <span aria-hidden="true">Auton</span><span className="sr-only">Autonomous</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -93,7 +97,7 @@ export function EventSkillsView({ q, marks, teamHref }: {
                     <tr key={r.team.id ?? n} className={me ? 'bg-indigo-50' : undefined} data-team={n} data-testid="skills-row">
                       <td className={`${td} whitespace-nowrap`}>
                         <span className="font-semibold text-gray-900">{shown ? r.place : r.rank}</span>
-                        {shown && r.place !== r.rank && <>{' '}<span className="text-xs text-gray-400" title="Event rank">#{r.rank}</span></>}
+                        {shown && r.place !== r.rank && <>{' '}<span className="text-xs text-gray-400" title="Event rank"><span className="sr-only">event rank </span>#{r.rank}</span></>}
                       </td>
                       <td className={`${td} whitespace-nowrap`}>
                         <Link href={teamHref(n)} replace scroll={false}
@@ -120,11 +124,13 @@ export function EventSkillsView({ q, marks, teamHref }: {
 }
 
 function Score({ kind }: { kind: SkillsKind }) {
-  if (!kind.attempts) return <span className="text-gray-400" title="Not tried yet">—</span>;
+  if (!kind.attempts) return <span className="text-gray-400" title="Not tried yet"><span aria-hidden="true">—</span><span className="sr-only">not tried</span></span>;
   return (
     <span className="whitespace-nowrap">
       {kind.score}{' '}
-      <span className="text-xs text-gray-400" title={`${kind.attempts} attempt${kind.attempts === 1 ? '' : 's'}`}>×{kind.attempts}</span>
+      <span className="text-xs text-gray-400" title={`${kind.attempts} attempt${kind.attempts === 1 ? '' : 's'}`}>
+        <span aria-hidden="true">×{kind.attempts}</span><span className="sr-only">({kind.attempts} attempt{kind.attempts === 1 ? '' : 's'})</span>
+      </span>
     </span>
   );
 }
