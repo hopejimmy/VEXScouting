@@ -119,11 +119,35 @@ export function isEventDay(ev, t) {
   return !!first && day >= first && day <= last;
 }
 
-/** Changes when any match is scored or its score corrected (not on schedule changes). */
+/**
+ * A match's stable key: round-instance-number. RobotEvents match IDs are not
+ * stable: at some events every match is re-created (new IDs) with each result
+ * upload (seen at 64956, 2026-12-16).
+ */
+export const matchKey = (m) => `${m.round}-${m.instance}-${m.matchnum}`;
+
+/**
+ * One copy per match key. Big divisions come in pages of 250, so matches
+ * re-created between two page requests can arrive twice (or not at all).
+ * Keeps the scored copy, else the newer (higher ID) one; order is kept.
+ */
+export function uniqueMatches(matches) {
+  const best = new Map();
+  for (const m of matches) {
+    const k = matchKey(m), cur = best.get(k);
+    const s = isScoredMatch(m), cs = cur && isScoredMatch(cur);
+    if (!cur || (s && !cs) || (s === cs && m.id > cur.id)) best.set(k, m);
+  }
+  if (best.size === matches.length) return matches;
+  const keep = new Set(best.values());
+  return matches.filter(m => keep.has(m));
+}
+
+/** Changes when any match is scored or its score corrected (not on schedule changes or new IDs). */
 export function resultsKey(matches) {
   return matches
     .filter(isScoredMatch)
-    .map(m => `${m.id}:${(m.alliances || []).map(a => a.score).join('-')}`)
+    .map(m => `${matchKey(m)}:${(m.alliances || []).map(a => a.score).join('-')}`)
     .sort()
     .join('|');
 }
@@ -422,9 +446,10 @@ export function createLive({
         : (kind === 'matches' ? data.liveDivisionMatches(ev, st.divisionId) : data.liveDivisionRankings(ev, st.divisionId))
       ).catch(notFoundEmpty);
       try {
-        const matches = await read('matches');
+        const listed = await read('matches');
         if (gen !== st.gen) return;            // given up meanwhile
-        charge(pages(matches) - 1);
+        charge(pages(listed) - 1);
+        const matches = uniqueMatches(listed);
         const fp = qualFingerprint(matches);
         const tier = classify(ev, matches, { now: t, changedAt: st.changedAt });
         let rankings = st.rankings;
