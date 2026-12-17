@@ -8,7 +8,8 @@
 // GET /api/events/:id/live (useLiveDivision).
 
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
+import Link from 'next/link';
+import { ChevronDown, ChevronRight, Loader2, RefreshCw, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,14 +21,15 @@ import {
 } from '@/lib/live';
 import { buildBracket } from '@/lib/bracket';
 import { iqFinals } from '@/lib/iqFinals';
+import type { EventAward } from '@/lib/eventExtras';
 import { Eliminations } from './Bracket';
 import { IqFinalsBoard } from './IqFinals';
-import { ResultSummary } from './ResultSummary';
+import { ResultSummary, summaryShown } from './ResultSummary';
 import { MatchRow, type TeamMarks } from './MatchRow';
 import { Standings } from './Standings';
 
 /** A clock for "updated 40 s ago" and the on-field window. */
-function useNow(everyMs: number) {
+export function useNow(everyMs: number) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), everyMs);
@@ -36,7 +38,7 @@ function useNow(everyMs: number) {
   return now;
 }
 
-function ago(ms: number): string {
+export function ago(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 10) return 'just now';
   if (s < 60) return `${Math.floor(s / 10) * 10} s ago`;
@@ -77,9 +79,12 @@ export interface LiveViewProps {
   marks: TeamMarks;
   /** The followed team and favorites at this event, upper-cased */
   myTeams: readonly string[];
+  /** The event's awards (empty until published) and the Awards tab */
+  awards?: readonly EventAward[];
+  awardsHref?: string;
 }
 
-export function LiveView({ eventId, program, division, divisionPending = false, marks, myTeams }: LiveViewProps) {
+export function LiveView({ eventId, program, division, divisionPending = false, marks, myTeams, awards = [], awardsHref }: LiveViewProps) {
   const q = useLiveDivision(eventId, division?.id ?? null);
 
   if (divisionPending) {
@@ -118,11 +123,11 @@ export function LiveView({ eventId, program, division, divisionPending = false, 
   }
   return (
     <LiveBody key={`${eventId}:${division.id}`} result={q.data} program={program} marks={marks} myTeams={myTeams}
-      refetch={() => q.refetch()} fetching={q.isFetching} refused={q.error} />
+      refetch={() => q.refetch()} fetching={q.isFetching} refused={q.error} awards={awards} awardsHref={awardsHref} />
   );
 }
 
-function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused }: {
+function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused, awards, awardsHref }: {
   result: LiveResult;
   program: Program;
   marks: TeamMarks;
@@ -130,6 +135,8 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   refetch: () => void;
   fetching: boolean;
   refused: Error | null;
+  awards: readonly EventAward[];
+  awardsHref?: string;
 }) {
   const { data } = result;
   const now = useNow(10_000);
@@ -194,7 +201,13 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
         </p>
       )}
 
-      <ResultSummary bracket={bracket} finals={finals} rankings={data.rankings} marks={marks} />
+      {awards.length > 0 && awardsHref && !summaryShown(bracket, finals) && (
+        <Link href={awardsHref} replace scroll={false} data-testid="live-awards-badge"
+          className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-sm font-medium text-amber-900 hover:bg-amber-100">
+          <Trophy className="h-4 w-4 text-amber-500" aria-hidden="true" />Awards are in · see all {awards.length}
+        </Link>
+      )}
+      <ResultSummary bracket={bracket} finals={finals} rankings={data.rankings} marks={marks} awards={awards} awardsHref={awardsHref} />
 
       {hasFinals && (
         <div role="group" aria-label="Stage" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
