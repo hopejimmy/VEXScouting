@@ -111,21 +111,27 @@ test('a Final of one game: leading until the division is done', () => {
   assert.deepEqual(build(rows, true).champion?.teams, ['1A', '2A']);
 });
 
-test('a Final of one game on the day: over 15 min after it when no other game is listed', () => {
-  const now = Date.parse('2026-12-19T17:30:00Z');
-  const final = (startedMinAgo: number) => {
+test('a Final of one game on the day: over 15 min after its result (server time) with no other game listed', () => {
+  const checkedAt = Date.parse('2026-12-19T17:30:00Z');
+  const ago = (min: number) => checkedAt - min * 60_000;
+  const final = ({ started, scheduled, changed }: { started?: number; scheduled?: number; changed?: number }) => {
     const m = row([F, 1, 1, ['1A', '2A'], 90, 60, ['3A', '4A']]);
-    m.started = new Date(now - startedMinAgo * 60_000).toISOString();
-    return buildBracket([m], { now })!;
+    m.started = started == null ? null : new Date(ago(started)).toISOString();
+    m.scheduled = scheduled == null ? null : new Date(ago(scheduled)).toISOString();
+    return buildBracket([m], { checkedAt, changedAt: changed == null ? null : ago(changed) })!;
   };
-  assert.equal(final(5).champion, null, 'a second game may still be listed');
-  assert.equal(final(5).final?.leader, 'red');
-  assert.deepEqual(final(20).champion?.teams, ['1A', '2A']);
-  assert.deepEqual(final(20).alliances.find(a => a.alliance.teams.includes('3A'))?.state, { kind: 'out', round: 'F' });
+  assert.equal(final({ started: 5 }).champion, null, 'a second game may still be listed');
+  assert.equal(final({ started: 5 }).final?.leader, 'red');
+  assert.deepEqual(final({ started: 20 }).champion?.teams, ['1A', '2A']);
+  assert.deepEqual(final({ started: 20 }).alliances.find(a => a.alliance.teams.includes('3A'))?.state, { kind: 'out', round: 'F' });
+  assert.equal(final({ started: 40, changed: 5 }).champion, null, 'the result came in 5 min ago');
+  assert.deepEqual(final({ changed: 20 }).champion?.teams, ['1A', '2A'], 'no start time: from the result');
+  assert.equal(final({ scheduled: 60 }).champion, null, 'never from the scheduled time (running late)');
+  assert.equal(buildBracket([row([F, 1, 1, ['1A', '2A'], 90, 60, ['3A', '4A']])], { changedAt: ago(60) })!.champion, null, 'no server time: wait');
   // 1-1 after two games is never over on time alone
   const two = [row([F, 1, 1, ['1A', '2A'], 90, 60, ['3A', '4A']]), row([F, 1, 2, ['1A', '2A'], 50, 70, ['3A', '4A']])];
-  two.forEach(m => { m.started = new Date(now - 60 * 60_000).toISOString(); });
-  assert.equal(buildBracket(two, { now })!.champion, null);
+  two.forEach(m => { m.started = new Date(ago(60)).toISOString(); });
+  assert.equal(buildBracket(two, { checkedAt })!.champion, null);
 });
 
 test('a 0-0 game counts as played once a later game of the pairing is scored', () => {

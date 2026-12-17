@@ -102,10 +102,13 @@ const FINAL_SETTLED_AFTER = 15 * 60_000;
 
 /**
  * The bracket, or null when the matches don't fit it (then list them).
- * `done`: the division is finished. `now`: for a Final of one or two games
- * (no more games listed 15 min after the last one: it is over).
+ * `done`: the division is finished. For a Final of one game on the day:
+ * `checkedAt` (the server's last check) and `changedAt` (when results last
+ * changed, server time); the Final is over 15 min after its last result with
+ * no new game listed. Never measured from scheduled times (eliminations run
+ * late) or the viewer's clock.
  */
-export function buildBracket(matches: readonly LiveMatch[], { done = false, now = Date.now() } = {}): Bracket | null {
+export function buildBracket(matches: readonly LiveMatch[], { done = false, checkedAt = null as number | null, changedAt = null as number | null } = {}): Bracket | null {
   const elim = matches.filter(m => CHAIN.includes(m.round));
   if (!elim.length) return null;
   if (matches.some(m => m.round !== ROUND.practice && m.round !== ROUND.qualification && !CHAIN.includes(m.round))) return null;
@@ -176,9 +179,9 @@ export function buildBracket(matches: readonly LiveMatch[], { done = false, now 
       const wins = { red: gs.filter(g => g.winner === 'red').length, blue: gs.filter(g => g.winner === 'blue').length };
       const leader: Side | null = wins.red > wins.blue ? 'red' : wins.blue > wins.red ? 'blue' : null;
       const open = gs.some(g => !g.played);
-      const last = games[games.length - 1];
-      const lastAt = Date.parse(last?.started ?? last?.scheduled ?? '');
-      const settled = !open && Number.isFinite(lastAt) && now - lastAt >= FINAL_SETTLED_AFTER;
+      const startedAt = Date.parse(games[games.length - 1]?.started ?? '');
+      const since = Math.max(Number.isFinite(startedAt) ? startedAt : -Infinity, changedAt ?? -Infinity);
+      const settled = !open && checkedAt != null && Number.isFinite(since) && checkedAt - since >= FINAL_SETTLED_AFTER;
       const decided = !!leader && (round === ROUND.final
         ? wins[leader] >= 2 || (!open && (done || settled))
         : !open);

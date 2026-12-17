@@ -140,8 +140,10 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   const finished = data.tier === 'done';
   const stopped = !polls(data.tier) || (!!refused && !willRetry(refused));   // no more polling: offer Refresh
   // VRC eliminations as a bracket; anything that doesn't fit it stays a list by round
-  // (now: a Final of one game counts as over 15 min after it with no new game listed)
-  const bracket = useMemo(() => (program === 'VRC' ? buildBracket(data.matches, { done: finished, now }) : null), [data.matches, program, finished, now]);
+  // (a Final of one game is over 15 min after its result with no new game listed, in server time)
+  const bracket = useMemo(() => (program === 'VRC'
+    ? buildBracket(data.matches, { done: finished, checkedAt: result.checkedAt, changedAt: data.changedAt ? Date.parse(data.changedAt) : null })
+    : null), [data.matches, data.changedAt, program, finished, result.checkedAt]);
 
   // The segment follows the stage; a choice sticks until the stage changes
   const [choice, setChoice] = useState<{ segment: Segment; stage: Stage } | null>(null);
