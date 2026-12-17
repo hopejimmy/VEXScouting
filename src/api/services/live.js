@@ -426,6 +426,8 @@ export function createLive({
       try {
         const listed = await read('matches');
         if (gen !== st.gen) return;            // given up meanwhile
+        // reData already keeps one copy per match, so a duplicate at a page
+        // boundary can undercount the charge by one page; the guard stays
         charge(pages(listed) - 1);
         const matches = uniqueMatches(listed);
         const fp = qualFingerprint(matches);

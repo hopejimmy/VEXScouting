@@ -1,5 +1,5 @@
 import { re } from './reClient.js';
-import { isScoredMatch } from './reData.js';
+import { isScoredMatch, uniqueMatches } from './reData.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
 import { ROBOTEVENTS_API_BASE as ROBOTEVENTS_BASE_URL } from '../config/robotevents.js';
@@ -219,7 +219,7 @@ export async function processEvent(pool, event, apiKey, logFn = console.log) {
     for (const div of divisions) {
         logFn(`Fetching matches for Division ${div.name} (ID: ${div.id})...`);
         const divMatches = await fetchAllPages(`${ROBOTEVENTS_BASE_URL}/events/${id}/divisions/${div.id}/matches`, apiKey);
-        matches = matches.concat(divMatches);
+        matches = matches.concat(uniqueMatches(divMatches));   // one copy per match if pages overlapped
     }
 
     const saved = await saveEventStats(pool, {
