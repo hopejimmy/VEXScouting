@@ -46,7 +46,10 @@
 //     copies at once and refreshes them within the main budget instead of
 //     starting over with first copies;
 //   - the background sync reuses a division's matches when the live path
-//     asked RobotEvents for them in the last 5 min (recentMatches).
+//     asked RobotEvents for them in the last 5 min (recentMatches);
+//   - calls made for live events by the Skills and Awards tabs
+//     (eventExtras.js) are spent from the same budget, from their own small
+//     allowance and only while the main bucket keeps a reserve (tryCharge).
 // Fresh matches and rankings are also stored under the keys the team matches
 // and rankings pages read (reData.liveDivision*), so those pages get them too.
 // The backend runs one replica, so in-memory state is enough.
@@ -222,7 +225,7 @@ export function createLive({
   const counts = {
     requests: 0, notModified: 0, refreshes: 0, refreshErrors: 0, deferred: 0, busy: 0, slowFirst: 0,
     stuck: 0, clientLimited: 0, watchLimited: 0, full: 0, unavailable: 0, restored: 0, saved: 0, saveErrors: 0,
-    syncReused: 0,
+    syncReused: 0, extraCalls: 0, extraRefused: 0,
   };
   const callTimes = [];
   let timer = null;
@@ -239,12 +242,21 @@ export function createLive({
   const firstCap = Math.max(1, budgetPerMin / 2);
   let tokens = cap;
   let firstTokens = firstCap;
+  // Calls for live events made elsewhere (event skills, awards: eventExtras.js)
+  // take their own small allowance (a fifth of the budget, never in debt) and
+  // only while the main bucket keeps half its size in reserve, so they never
+  // hold back the watched divisions.
+  const extraPerMin = budgetPerMin / 5;
+  const extraCap = Math.max(1, budgetPerMin / 5);
+  const reserve = cap / 2;
+  let extraTokens = extraCap;
   let lastRefill = now();
   function refill() {
     const t = now();
     const minutes = (t - lastRefill) / MINUTE;
     tokens = Math.min(cap, tokens + minutes * budgetPerMin);
     firstTokens = Math.min(firstCap, firstTokens + minutes * firstPerMin);
+    extraTokens = Math.min(extraCap, extraTokens + minutes * extraPerMin);
     lastRefill = t;
   }
   function trimCalls(t) {
@@ -747,6 +759,29 @@ export function createLive({
     save,
     restore,
     recentMatches,
+    /**
+     * A call for a live event made elsewhere (event skills, awards): true and
+     * spent from the main budget when the extras allowance has it and the main
+     * bucket keeps its reserve; false (nothing spent) otherwise.
+     */
+    tryCharge(n = 1) {
+      refill();
+      if (extraTokens < n || tokens - n < reserve) {
+        counts.extraRefused++;
+        return false;
+      }
+      extraTokens -= n;
+      spend(n);
+      counts.extraCalls += n;
+      return true;
+    },
+    /** Extra pages of a call already allowed by tryCharge: spent without asking. */
+    charge(n = 1) {
+      refill();
+      extraTokens -= n;
+      spend(n);
+      counts.extraCalls += n;
+    },
     /** Where copies are saved: { save(rows), load() } (see createLiveStore). */
     attachStore(s) { store = s; },
     start() {
