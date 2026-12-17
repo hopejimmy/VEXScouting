@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { gunzipSync } from 'zlib';
 import pg from 'pg';
 import {
-  createLive, createLiveStore, classify, qualFingerprint, rankingsDue, hotTtl, etagMatches, isEventDay, eventLocalDate, clientKey,
+  createLive, createLiveStore, classify, qualFingerprint, uniqueMatches, matchKey, rankingsDue, hotTtl, etagMatches, isEventDay, eventLocalDate, clientKey,
   LiveError, TTL,
 } from './live.js';
 
@@ -86,10 +86,21 @@ test('tiers: hot near play, warm on the event day, cold before, done when final'
 test('qualification fingerprint: only scored qualifications, and corrections count', () => {
   const base = [match(1, 30, 20), match(2, null, null), match(3, 10, 5, { round: 1 }), match(4, 50, 40, { round: 3 })];
   const fp = qualFingerprint(base);
-  assert.equal(fp, '1:30-20');
+  assert.equal(fp, '2-1-1:30-20');
   assert.equal(qualFingerprint([...base, match(5, 70, 60, { round: 4 })]), fp, 'eliminations do not change it');
   assert.notEqual(qualFingerprint([match(1, 31, 20), ...base.slice(1)]), fp, 'a corrected score does');
   assert.equal(qualFingerprint([match(2, null, null)]), '', 'nothing scored');
+});
+
+test('match IDs re-created by RobotEvents: fingerprint unchanged; duplicates from overlapping pages dropped', () => {
+  const base = [match(1, 30, 20), match(2, 10, 40), match(3, null, null)];
+  const fresh = base.map(m => ({ ...m, id: m.id + 1000 }));
+  assert.equal(qualFingerprint(fresh), qualFingerprint(base), 'same results, new IDs');
+  assert.equal(matchKey(base[0]), '2-1-1');
+  assert.equal(uniqueMatches(base), base, 'no duplicates: same array');
+  const dup = { ...match(1, null, null), id: 1001 };
+  assert.deepEqual(uniqueMatches([base[0], base[1], dup]).map(m => m.id), [1, 2], 'scored copy kept over a newer unscored one');
+  assert.deepEqual(uniqueMatches([base[2], { ...base[2], id: 1003 }]).map(m => m.id), [1003], 'else the newer one');
 });
 
 test('rankings rule: on change, once more after, every 10 min while hot, never before the first result', () => {
@@ -404,6 +415,29 @@ test('changedAt moves on results, not on schedule changes', async () => {
   live.tick();
   await settle();
   assert.equal(body(await live.get(100, 1)).changedAt, iso(clock.t));
+  // An upload that only re-creates the IDs is not a change, and costs no rankings call
+  const scoredAt = clock.t;
+  clock.t += 2 * MIN;                        // the one rankings recheck after a change
+  live.tick();
+  await settle();
+  await settle();                            // matches, then rankings
+  await live.get(100, 1);                    // still watched
+  const ranksBefore = fake.calls.filter(c => c === 'r').length;
+  clock.t += 2 * MIN;
+  fake.matches = fake.matches.map(m => ({ ...m, id: m.id + 1000 }));
+  live.tick();
+  await settle();
+  const after = body(await live.get(100, 1));
+  assert.equal(after.matches[0].id, 1001, 'the answer carries the new IDs');
+  assert.equal(after.changedAt, iso(scoredAt), 'new IDs alone do not move changedAt');
+  assert.equal(fake.calls.filter(c => c === 'r').length, ranksBefore, 'and fetch no rankings');
+});
+
+test('a list with a match twice (re-created between page requests) is served once', async () => {
+  const { fake, live } = setup();
+  fake.matches = [match(1, 30, 20), match(2, null, null), { ...match(1, null, null), id: 1001 }];
+  const out = body(await live.get(100, 1));
+  assert.deepEqual(out.matches.map(m => m.id), [1, 2]);
 });
 
 test('client key: IPv4 as is, IPv4-mapped unwrapped, IPv6 by /64', () => {

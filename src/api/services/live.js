@@ -52,7 +52,9 @@
 // The backend runs one replica, so in-memory state is enough.
 import { createHash } from 'crypto';
 import { gzipSync, gunzipSync } from 'zlib';
-import { reData as defaultData, eventPhase, isScoredMatch } from './reData.js';
+import { reData as defaultData, eventPhase, isScoredMatch, matchKey, uniqueMatches } from './reData.js';
+
+export { matchKey, uniqueMatches };
 import { MINUTE } from './reClient.js';
 
 export const TTL = { hot: MINUTE, warm: 5 * MINUTE, cold: 30 * MINUTE, done: 30 * MINUTE };
@@ -119,11 +121,11 @@ export function isEventDay(ev, t) {
   return !!first && day >= first && day <= last;
 }
 
-/** Changes when any match is scored or its score corrected (not on schedule changes). */
+/** Changes when any match is scored or its score corrected (not on schedule changes or new IDs). */
 export function resultsKey(matches) {
   return matches
     .filter(isScoredMatch)
-    .map(m => `${m.id}:${(m.alliances || []).map(a => a.score).join('-')}`)
+    .map(m => `${matchKey(m)}:${(m.alliances || []).map(a => a.score).join('-')}`)
     .sort()
     .join('|');
 }
@@ -422,9 +424,12 @@ export function createLive({
         : (kind === 'matches' ? data.liveDivisionMatches(ev, st.divisionId) : data.liveDivisionRankings(ev, st.divisionId))
       ).catch(notFoundEmpty);
       try {
-        const matches = await read('matches');
+        const listed = await read('matches');
         if (gen !== st.gen) return;            // given up meanwhile
-        charge(pages(matches) - 1);
+        // reData already keeps one copy per match, so a duplicate at a page
+        // boundary can undercount the charge by one page; the guard stays
+        charge(pages(listed) - 1);
+        const matches = uniqueMatches(listed);
         const fp = qualFingerprint(matches);
         const tier = classify(ev, matches, { now: t, changedAt: st.changedAt });
         let rankings = st.rankings;

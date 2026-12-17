@@ -228,6 +228,22 @@ test('a 404 is passed on, not replaced by a stale copy', async () => {
   await assert.rejects(re.get('/events/5', { ttl: MINUTE }), (err) => err.status === 404);
 });
 
+test('match lists: one copy per round-instance-number on every path (re-created between page requests)', async () => {
+  const ev = { id: 8, start: new Date().toISOString(), end: new Date().toISOString(), divisions: [{ id: 1 }] };
+  const m = (id, score) => ({ id, round: 2, instance: 1, matchnum: 1, scored: score != null, alliances: [{ color: 'red', score: score ?? 0, teams: [] }] });
+  const other = { id: 2, round: 2, instance: 1, matchnum: 2, scored: false, alliances: [] };
+  const api = fakeApi({
+    '/events/8': ev,
+    '/events/8/divisions/1/matches': () => ({ meta: { last_page: 1 }, data: [m(1, 30), other, m(1001, null)] }),
+    '/events/8/divisions/1/rankings': { meta: { last_page: 1 }, data: [] },
+  });
+  const data = createReData(client(api.fetchImpl));
+  const ids = (ms) => ms.map(x => x.id);
+  assert.deepEqual(ids(await data.divisionMatches(8, 1)), [1, 2], 'pages: the scored copy');
+  assert.deepEqual(ids(await data.liveDivisionMatches(ev, 1)), [1, 2], 'live');
+  assert.deepEqual(ids((await data.refreshDivisionResults(ev, 1)).matches), [1, 2], 'event sync');
+});
+
 test('eventPhase: finished three days after the end, live from a day before the start', () => {
   const now = Date.parse('2026-12-07T12:00:00Z');
   assert.equal(eventPhase({ start: '2026-11-01T09:00:00Z', end: '2026-11-02T18:00:00Z' }, now), 'finished');

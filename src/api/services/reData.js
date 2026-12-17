@@ -84,6 +84,30 @@ export function isScoredMatch(m) {
   return !!m && (m.scored === true || (m.alliances || []).some(a => a.score > 0));
 }
 
+/**
+ * A match's stable key: round-instance-number. RobotEvents match IDs are not
+ * stable: at some events every match is re-created (new IDs) with each result
+ * upload (seen at 64956, 2026-12-16).
+ */
+export const matchKey = (m) => `${m.round}-${m.instance}-${m.matchnum}`;
+
+/**
+ * One copy per match key. Big divisions come in pages of 250, so matches
+ * re-created between two page requests can arrive twice (or not at all).
+ * Keeps the scored copy, else the newer (higher ID) one; order is kept.
+ */
+export function uniqueMatches(matches) {
+  const best = new Map();
+  for (const m of matches) {
+    const k = matchKey(m), cur = best.get(k);
+    const s = isScoredMatch(m), cs = cur && isScoredMatch(cur);
+    if (!cur || (s && !cs) || (s === cs && m.id > cur.id)) best.set(k, m);
+  }
+  if (best.size === matches.length) return matches;
+  const keep = new Set(best.values());
+  return matches.filter(m => keep.has(m));
+}
+
 function slimMatch(m) {
   return {
     id: m.id, name: m.name, round: m.round, instance: m.instance, matchnum: m.matchnum,
@@ -160,7 +184,7 @@ export function createReData(client = defaultClient) {
     const ev = await event(eventId);
     return client.get(`/events/${encodeURIComponent(eventId)}/divisions/${encodeURIComponent(divisionId)}/matches`, {
       all: true,
-      transform: (items) => items.map(slimMatch),
+      transform: (items) => uniqueMatches(items.map(slimMatch)),
       ttl: () => RESULTS_TTL(ev),
       priority,
     });
@@ -258,7 +282,7 @@ export function createReData(client = defaultClient) {
     const base = `/events/${ev.id}/divisions/${encodeURIComponent(divisionId)}`;
     const rankings = (await client.list(`${base}/rankings`, BG)).map(slimRanking);
     await client.prime(`${base}/rankings`, rankings, RESULTS_TTL(ev), STORE);
-    const matches = (await client.list(`${base}/matches`, BG)).map(slimMatch);
+    const matches = uniqueMatches((await client.list(`${base}/matches`, BG)).map(slimMatch));
     await client.prime(`${base}/matches`, matches, RESULTS_TTL(ev), STORE);
     return { rankings, matches };
   }
@@ -276,7 +300,7 @@ export function createReData(client = defaultClient) {
 
   async function liveDivisionMatches(ev, divisionId) {
     const path = `${divisionPath(ev, divisionId)}/matches`;
-    const matches = (await client.list(path, LIVE)).map(slimMatch);
+    const matches = uniqueMatches((await client.list(path, LIVE)).map(slimMatch));
     await client.prime(path, matches, RESULTS_TTL(ev), { all: true, fresh: true });
     return matches;
   }
