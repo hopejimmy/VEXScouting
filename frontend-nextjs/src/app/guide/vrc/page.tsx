@@ -89,7 +89,7 @@ const guide: Guide = {
             <b> My team</b> shows your team&apos;s matches and <b>Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
             are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
             opens the event page on that team. Tap any team number on these tabs to see that team&apos;s matches on <b>My team</b>, where
-            <b> Follow</b> makes it the team you follow here; <b>Back</b> returns to the list you came from.
+            <b> Follow</b> makes it the team you follow here; <b>Back</b> returns to the tab you came from.
           </p>
           <p>
             <b>Skills</b> appears once teams start their skills runs: the event&apos;s own skills ranking with each team&apos;s total, best driver

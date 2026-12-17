@@ -54,10 +54,10 @@ export function Standings({ rows, program, marks }: { rows: StandingRow[]; progr
                   <span className="font-semibold text-gray-900">{r.rank}</span> <Move move={r.move} />
                 </td>
                 <td className={`${td} whitespace-nowrap ${me ? 'font-bold text-indigo-800' : 'text-gray-900'}`}>
-                  <TeamLink team={r.number} marks={marks} className="inline-flex items-center gap-0.5">
+                  <span className="inline-flex items-center gap-0.5">
                     {marks.favorites.has(r.number) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
-                    {r.team.name}
-                  </TeamLink>
+                    <TeamLink team={r.number} marks={marks}>{r.team.name}</TeamLink>
+                  </span>
                 </td>
                 {iq ? (
                   <>
