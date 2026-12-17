@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ALL_DIVISIONS, legacyHubHref, safeReturnUrl, parseHubParams, hubHref, defaultTab, localDate, hubFollowed, myTeamsHere, searchTeams, rankingToTeam,
+  ALL_DIVISIONS, legacyHubHref, safeReturnUrl, parseHubParams, hubHref, defaultTab, hubTabs, localDate, hubFollowed, myTeamsHere, searchTeams, rankingToTeam,
 } from './eventHub.ts';
 import type { EventRanking } from '@/types/skills';
 
@@ -22,8 +22,9 @@ test('safeReturnUrl: a path of this site only', () => {
 test('parseHubParams: known tabs, valid team numbers and division IDs, a safe way back', () => {
   assert.deepEqual(parseHubParams(new URLSearchParams('tab=scouting&team=1234a&division=2&returnUrl=/matches?q=x')),
     { tab: 'scouting', team: '1234A', division: 2, returnUrl: '/matches?q=x' });
-  assert.deepEqual(parseHubParams(new URLSearchParams('tab=live&team=12-34&division=abc&returnUrl=//x.com')),
+  assert.deepEqual(parseHubParams(new URLSearchParams('tab=bracket&team=12-34&division=abc&returnUrl=//x.com')),
     { tab: null, team: null, division: null, returnUrl: null });
+  assert.equal(parseHubParams(new URLSearchParams('tab=live')).tab, 'live');
   assert.deepEqual(parseHubParams(new URLSearchParams('')), { tab: null, team: null, division: null, returnUrl: null });
   assert.equal(parseHubParams(new URLSearchParams('division=0')).division, ALL_DIVISIONS, 'all divisions');
   assert.equal(hubHref(5, { division: ALL_DIVISIONS }), '/matches/5?division=0');
@@ -38,12 +39,30 @@ test('hubHref: only what is given, round trip through parseHubParams', () => {
   assert.equal(hubHref(1, { returnUrl: 'https://evil.com', tab: null }), '/matches/1', 'an unsafe way back is left out');
 });
 
-test('defaultTab: Teams before the first day, My team from then on when there is a team', () => {
+test('defaultTab: Teams before the first day, Live from then on (and after the event)', () => {
   assert.equal(defaultTab('2026-12-18', '2026-12-17', true), 'teams');
-  assert.equal(defaultTab('2026-12-18', '2026-12-18', true), 'team');
-  assert.equal(defaultTab('2026-12-18', '2027-01-05', true), 'team', 'after the event too');
-  assert.equal(defaultTab('2026-12-18', '2026-12-18', false), 'teams', 'no team: Teams');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', true), 'live');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', false), 'live', 'with or without a team');
+  assert.equal(defaultTab('2026-12-18', '2027-01-05', true), 'live', 'after the event too');
   assert.equal(defaultTab('', '2026-12-18', true), 'teams', 'unknown date: Teams');
+});
+
+test('defaultTab with Live turned off: My team from the first day when there is a team, else Teams', () => {
+  assert.equal(defaultTab('2026-12-18', '2026-12-17', true, false), 'teams');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', true, false), 'team');
+  assert.equal(defaultTab('2026-12-18', '2027-01-05', true, false), 'team', 'after the event too');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', false, false), 'teams', 'no team: Teams');
+});
+
+test('defaultTab with a team in the link: My team from the first day', () => {
+  assert.equal(defaultTab('2026-12-18', '2026-12-17', true, true, true), 'teams', 'before the event: who is coming');
+  assert.equal(defaultTab('2026-12-18', '2026-12-18', true, true, true), 'team');
+  assert.equal(defaultTab('2026-12-18', '2027-01-05', true, false, true), 'team', 'Live off too');
+});
+
+test('hubTabs: Live first, left out when turned off', () => {
+  assert.deepEqual(hubTabs(true).map(t => t.id), ['live', 'teams', 'team', 'scouting']);
+  assert.deepEqual(hubTabs(false).map(t => t.id), ['teams', 'team', 'scouting']);
 });
 
 test('localDate: the date part of the event\'s own time', () => {

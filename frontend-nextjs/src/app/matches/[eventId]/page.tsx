@@ -1,7 +1,8 @@
 'use client';
 
 // The event hub: one page per event with the event's header, the team followed
-// at this event ("Following: 1234A ▾"), a division picker and tabs: Teams (the
+// at this event ("Following: 1234A ▾"), a division picker and tabs: Live (the
+// division's matches and standings, refreshing during the event), Teams (the
 // event's teams ranked), My team (the team's matches) and Scouting.
 // URL: /matches/[eventId]?tab=&team=&division=&returnUrl= (see lib/eventHub.ts).
 
@@ -17,12 +18,14 @@ import { EventRankingsView } from '@/components/event/EventRankingsView';
 import { ScoutEventView } from '@/components/event/ScoutEventView';
 import { TeamEventView } from '@/components/event/TeamEventView';
 import { TeamSwitcher } from '@/components/event/hub/TeamSwitcher';
+import { LiveView } from '@/components/event/live/LiveView';
+import { LIVE_PAGE_ON } from '@/hooks/useLiveDivision';
 import { useEventDetails, useTeamDivision, type EventDetails } from '@/hooks/useEventDetails';
 import { useEventRankings } from '@/hooks/useEventRankings';
 import { useMyTeam } from '@/contexts/MyTeamContext';
 import { useFavorites } from '@/contexts/FavoritesContext';
 import {
-  ALL_DIVISIONS, HUB_TABS, defaultTab, hubFollowed, hubHref, localDate, myTeamsHere, parseHubParams, rankingToTeam,
+  ALL_DIVISIONS, defaultTab, hubFollowed, hubHref, hubTabs, localDate, myTeamsHere, parseHubParams, rankingToTeam,
   type HubParams, type HubTab,
 } from '@/lib/eventHub';
 import { formatDates, formatPlace, localDateKey } from '@/lib/matches';
@@ -125,6 +128,10 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   // Names from the event's list where the stored one is empty (a team followed by number only)
   const mine = myTeamsHere(followed, favs, attending).map(t => (t.name ? t : { ...t, name: teamRow(t.number)?.teamName ?? '' }));
   const viewed = params.team ?? followed?.number ?? null;
+  const favNumbers = useMemo(() => new Set(favs.map(f => f.number)), [favs]);
+  // Live's "my teams": the viewed team and my teams at this event (favorites while the team list loads)
+  const liveTeamsKey = [...new Set([...(viewed ? [viewed] : []), ...(attending ? mine.map(t => t.number) : favs.map(f => f.number))])].join(',');
+  const liveTeams = useMemo(() => (liveTeamsKey ? liveTeamsKey.split(',') : []), [liveTeamsKey]);
   const viewing = params.team && params.team !== followed?.number ? params.team : null;
 
   // Division: the link's, else the viewed team's (multi-division events); ALL_DIVISIONS = every team
@@ -136,14 +143,18 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   const division = explicitAll ? null : chosen ?? (multi ? teamDiv.division : null);
   // Looking up the team's division (slow before the schedule is out): Teams shows all divisions meanwhile
   const divisionPending = multi && !explicitAll && !chosen && teamDiv.pending;
+  // Live shows one division: the link's, else the viewed team's, else the first ("All" means the default here)
+  const liveDivision = chosen ?? (multi ? teamDiv.division ?? (teamDiv.pending ? null : divisions[0] ?? null) : divisions[0] ?? null);
+  const liveDivisionPending = multi && !chosen && teamDiv.pending;
 
   const start = localDate(ev.start);
   const end = localDate(ev.end) || start;
   const started = !!today && !!start && today >= start;
-  // Without a tab in the link, wait for the event's teams before choosing My team or Teams
-  // (my team may not be at this event), so the page doesn't jump from one to the other
-  const tabUnsure = !params.tab && !params.team && pick === undefined && started && !attending && !teamsQ.isError;
-  const tab: HubTab = params.tab ?? defaultTab(start, today ?? '', !!viewed);
+  // Live turned off: without a tab in the link, wait for the event's teams before choosing
+  // My team or Teams (my team may not be at this event), so the page doesn't jump from one to the other
+  const tabUnsure = !LIVE_PAGE_ON && !params.tab && !params.team && pick === undefined && started && !attending && !teamsQ.isError;
+  const linkTab = params.tab === 'live' && !LIVE_PAGE_ON ? null : params.tab;
+  const tab: HubTab = linkTab ?? defaultTab(start, today ?? '', !!viewed, LIVE_PAGE_ON, !!params.team);
   const ready = myTeam.loaded && today !== null && !tabUnsure;
 
   const href = (p: Partial<HubParams>) => hubHref(eventId, { returnUrl: params.returnUrl, ...p });
@@ -209,16 +220,19 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
               )}
             </span>
           )}
-          {ready && tab === 'teams' && multi && (
+          {ready && (tab === 'teams' || tab === 'live') && multi && (
             <label className="ml-auto inline-flex items-center gap-2 text-sm text-gray-700">
               <span className="sr-only sm:not-sr-only">Division</span>
-              {divisionPending && (
+              {(tab === 'teams' ? divisionPending : liveDivisionPending) && (
                 <span className="inline-flex items-center gap-1 text-gray-500"><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />Finding {viewed}&apos;s division…</span>
               )}
-              <select aria-label="Division" value={division ? String(division.id) : String(ALL_DIVISIONS)}
+              <select aria-label="Division"
+                value={tab === 'live' ? (liveDivision ? String(liveDivision.id) : '') : division ? String(division.id) : String(ALL_DIVISIONS)}
                 onChange={e => router.replace(href({ tab, team: params.team, division: Number(e.target.value) }), { scroll: false })}
                 className="rounded-md border border-gray-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200">
-                <option value={String(ALL_DIVISIONS)}>All divisions</option>
+                {tab === 'live'
+                  ? !liveDivision && <option value="" disabled>Division…</option>
+                  : <option value={String(ALL_DIVISIONS)}>All divisions</option>}
                 {divisions.map(d => <option key={d.id} value={String(d.id)}>{d.name}</option>)}
               </select>
             </label>
@@ -247,7 +261,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
       <nav aria-label="Event sections" className="-mx-4 mb-6 overflow-x-auto border-b border-gray-200 px-4 sm:mx-0 sm:px-0">
         <ul className="flex gap-1">
-          {HUB_TABS.map(t => (
+          {hubTabs(LIVE_PAGE_ON).map(t => (
             <li key={t.id}>
               <Link href={tabHref(t.id)} replace scroll={false} aria-current={ready && tab === t.id ? 'page' : undefined}
                 className={`inline-block whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${ready && tab === t.id
@@ -260,7 +274,17 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
         </ul>
       </nav>
 
-      {!ready ? <ContentSkeleton /> : tab === 'teams' ? (
+      {!ready ? <ContentSkeleton /> : tab === 'live' ? (
+        <LiveView
+          key={eventId}
+          eventId={eventId}
+          program={program}
+          division={liveDivision}
+          divisionPending={liveDivisionPending}
+          marks={{ followed: viewed, favorites: favNumbers }}
+          myTeams={liveTeams}
+        />
+      ) : tab === 'teams' ? (
         (
           <EventRankingsView
             eventId={eventId}

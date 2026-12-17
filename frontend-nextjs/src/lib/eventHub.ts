@@ -7,8 +7,9 @@ import { isDateKey } from './matches.ts';
 import type { FollowedTeam } from './myTeam.ts';
 import type { EventRanking, Team } from '@/types/skills';
 
-export type HubTab = 'teams' | 'team' | 'scouting';
+export type HubTab = 'live' | 'teams' | 'team' | 'scouting';
 export const HUB_TABS: readonly { id: HubTab; label: string }[] = [
+  { id: 'live', label: 'Live' },
   { id: 'teams', label: 'Teams' },
   { id: 'team', label: 'My team' },
   { id: 'scouting', label: 'Scouting' },
@@ -63,13 +64,21 @@ export function hubHref(eventId: string | number, p: Partial<HubParams> = {}): s
 
 /**
  * The tab shown when the link names none: before the event's first day the
- * Teams tab (who is coming); from that day on My team when there is a team to
- * show, else Teams. (The Live tab takes over from the event day once it exists.)
- * `startDate` is the event's local start date (YYYY-MM-DD).
+ * Teams tab (who is coming); from that day on (and after the event) Live, or
+ * My team when the link names a team (a team page's or a team chip's link:
+ * that team's matches). With the Live tab turned off: My team from the first
+ * day when there is a team to show, else Teams. `startDate` is the event's
+ * local start date (YYYY-MM-DD).
  */
-export function defaultTab(startDate: string, today: string, hasTeam: boolean): HubTab {
-  return hasTeam && isDateKey(startDate) && isDateKey(today) && today >= startDate ? 'team' : 'teams';
+export function defaultTab(startDate: string, today: string, hasTeam: boolean, liveOn = true, teamLink = false): HubTab {
+  const started = isDateKey(startDate) && isDateKey(today) && today >= startDate;
+  if (!started) return 'teams';
+  if (teamLink) return 'team';
+  return liveOn ? 'live' : hasTeam ? 'team' : 'teams';
 }
+
+/** The hub's tabs, without Live when it is turned off. */
+export const hubTabs = (liveOn: boolean) => HUB_TABS.filter(t => liveOn || t.id !== 'live');
 
 /** The event's local date from its start (e.g. "2026-12-18T00:00:00-05:00"). */
 export const localDate = (iso: string | null | undefined) => (iso && isDateKey(iso.slice(0, 10)) ? iso.slice(0, 10) : '');

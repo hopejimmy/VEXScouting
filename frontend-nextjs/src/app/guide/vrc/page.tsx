@@ -81,8 +81,10 @@ const guide: Guide = {
             and <b>Only events with my teams</b> narrows the list to them.
           </p>
           <p>
-            Click an event to open its page: <b>Teams</b> ranks every registered team, <b>My team</b> shows your team&apos;s matches and
-            <b> Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
+            Click an event to open its page. From the event&apos;s first day it opens on <b>Live</b>: the matches on the field, up next and
+            just played, your teams&apos; next matches, the whole schedule and the standings with win-loss records and rank changes. It updates on its own about
+            every minute while matches are played (times are in your time zone). <b>Teams</b> ranks every registered team,
+            <b> My team</b> shows your team&apos;s matches and <b>Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
             are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
             opens the event page on that team.
           </p>
