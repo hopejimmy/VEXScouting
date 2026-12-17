@@ -18,6 +18,8 @@ import {
   localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
+import { buildBracket } from '@/lib/bracket';
+import { Eliminations } from './Bracket';
 import { MatchRow, type TeamMarks } from './MatchRow';
 import { Standings } from './Standings';
 
@@ -137,6 +139,11 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   const quiet = onEventDay ? quietFor(data.matches, now) : null;
   const finished = data.tier === 'done';
   const stopped = !polls(data.tier) || (!!refused && !willRetry(refused));   // no more polling: offer Refresh
+  // VRC eliminations as a bracket; anything that doesn't fit it stays a list by round
+  // (a Final of one game is over 15 min after its result with no new game listed, in server time)
+  const bracket = useMemo(() => (program === 'VRC'
+    ? buildBracket(data.matches, { done: finished, checkedAt: result.checkedAt, changedAt: data.changedAt ? Date.parse(data.changedAt) : null })
+    : null), [data.matches, data.changedAt, program, finished, result.checkedAt]);
 
   // The segment follows the stage; a choice sticks until the stage changes
   const [choice, setChoice] = useState<{ segment: Segment; stage: Stage } | null>(null);
@@ -196,7 +203,15 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
       )}
 
       {segment === 'finals' ? (
-        <FinalRounds matches={data.matches} program={program} marks={marks} />
+        bracket ? (
+          <>
+            <Eliminations bracket={bracket} rankings={data.rankings} marks={marks} />
+            <details className="group rounded-md border border-gray-200 bg-white" data-testid="live-elim-list">
+              <summary className="cursor-pointer select-none px-4 py-2 text-sm font-medium text-gray-700">All elimination matches</summary>
+              <div className="border-t border-gray-100 p-3"><FinalRounds matches={data.matches} program={program} marks={marks} /></div>
+            </details>
+          </>
+        ) : <FinalRounds matches={data.matches} program={program} marks={marks} />
       ) : !data.matches.length ? (
         <Empty>The match schedule isn&apos;t out yet. It usually appears on the morning of the event{polls(data.tier) ? '; this page checks again on its own' : ''}.</Empty>
       ) : (
@@ -382,7 +397,7 @@ function Schedule({ matches, program, marks, myTeams }: {
   );
 }
 
-/** Eliminations / finals as a list by round (the bracket comes later); unknown rounds are listed too. */
+/** Eliminations / finals as a list by round (VEX IQ finals, and VRC rounds that don't fit the bracket); unknown rounds are listed too. */
 function FinalRounds({ matches, program, marks }: { matches: LiveMatch[]; program: Program; marks: TeamMarks }) {
   const order = [ROUND.round16, ROUND.quarterfinal, ROUND.semifinal, ROUND.final, ROUND.iqFinal] as number[];
   const finals = matches.filter(isFinalRound);
