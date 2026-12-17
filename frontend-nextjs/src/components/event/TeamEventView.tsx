@@ -36,11 +36,13 @@ export interface TeamEventViewProps {
     showTitle?: boolean;
     /** Where "View Event Rankings" goes (default: the rankings page, back to the team page) */
     rankingsHref?: string;
+    /** Where another team's number links (its matches in the event hub); plain text without it */
+    teamHref?: (team: string) => string;
 }
 
 export function TeamEventView({
     teamNumber, eventId, divisionId, divisionName, matchType, season, eventName, eventStart, eventEnd, back,
-    showTitle = true, rankingsHref,
+    showTitle = true, rankingsHref, teamHref,
 }: TeamEventViewProps) {
     const router = useRouter();
     const [isOngoing, setIsOngoing] = useState(false);
@@ -263,6 +265,7 @@ export function TeamEventView({
                             match={match}
                             teamNumber={teamNumber}
                             skillsMap={skillsMap}
+                            teamHref={teamHref}
                         />
                     ) : (
                         <VrcMatchCard
@@ -271,6 +274,7 @@ export function TeamEventView({
                             teamNumber={teamNumber}
                             predictionMode={predictionMode}
                             performanceMap={performanceMap}
+                            teamHref={teamHref}
                         />
                     )
                 )}

@@ -88,14 +88,15 @@ const guide: Guide = {
             appear at the top. <b>Teams</b> ranks every registered team,
             <b> My team</b> shows your team&apos;s matches and <b>Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
             are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
-            opens the event page on that team.
+            opens the event page on that team. Tap any team number on these tabs to see that team&apos;s matches on <b>My team</b>, where
+            <b> Follow</b> makes it the team you follow here; <b>Back</b> returns to the list you came from.
           </p>
           <p>
             <b>Skills</b> appears once teams start their skills runs: the event&apos;s own skills ranking with each team&apos;s total, best driver
             and best autonomous score and how many attempts it used, refreshed about every 5 minutes during the event; switch between Elementary and Middle School when both compete. <b>Awards</b> appears
             once the awards are published: each award with its winners and what it qualifies for (such as the World Championship). The awards of
             the team you follow show next to <b>Following</b> at the top and on <b>My team</b>, and Live shows <b>Awards are in</b>, then the
-            Excellence Award next to the champions. Tap a team in either tab to see its matches.
+            Excellence Award next to the champions.
           </p>
         </>
       ),

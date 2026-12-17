@@ -100,7 +100,7 @@ export function EventSkillsView({ q, marks, teamHref }: {
                         {shown && r.place !== r.rank && <>{' '}<span className="text-xs text-gray-400" title="Event rank"><span className="sr-only">event rank </span>#{r.rank}</span></>}
                       </td>
                       <td className={`${td} whitespace-nowrap`}>
-                        <Link href={teamHref(n)} replace scroll={false}
+                        <Link href={teamHref(n)}
                           className={`inline-flex items-center gap-0.5 hover:underline ${me ? 'font-bold text-indigo-800' : 'text-gray-900'}`}>
                           {marks.favorites.has(n) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
                           {r.team.number}

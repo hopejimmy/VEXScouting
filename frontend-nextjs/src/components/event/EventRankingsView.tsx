@@ -34,11 +34,13 @@ export interface EventRankingsViewProps {
   showTitle?: boolean;
   /** Where "Scout this event" goes (default: the scouting page) */
   scoutHref?: string;
+  /** Where a team's number links (its matches in the event hub); plain text without it */
+  teamHref?: (team: string) => string;
 }
 
 export function EventRankingsView({
   eventId, matchType: urlMatchType, season, divisionId, divisionName = null, eventName: eventNameFromUrl = null, highlightTeam,
-  showTitle = true, scoutHref,
+  showTitle = true, scoutHref, teamHref,
 }: EventRankingsViewProps) {
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
   // The order chosen on the page; by default what the API ranked by
@@ -350,6 +352,7 @@ export function EventRankingsView({
             rankBy={rankBy}
             showStrength={hasStrength}
             notes={scoutNotes}
+            teamHref={teamHref}
           />
         </div>
       </motion.div>

@@ -58,7 +58,7 @@ export function EventAwardsView({ q, marks, teamHref }: {
                   {a.teams.map(n => {
                     const me = n === marks.followed;
                     return (
-                      <Link key={n} href={teamHref(n)} replace scroll={false} data-team={n}
+                      <Link key={n} href={teamHref(n)} data-team={n}
                         className={`inline-flex items-center gap-0.5 rounded px-1 hover:underline ${me ? 'bg-indigo-100 font-bold text-indigo-800' : 'text-gray-900'}`}>
                         {marks.favorites.has(n) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
                         {n}

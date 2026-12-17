@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { ArrowUpDown, ArrowUp, ArrowDown, Trophy, Target, Gamepad2, Zap } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -20,6 +21,8 @@ interface RankingsTableProps {
   showStrength: boolean;
   // My scouting notes at this event, by team number (upper case)
   notes?: Record<string, TeamNote>;
+  // Where a team's number links (its matches in the event hub); plain text without it
+  teamHref?: (team: string) => string;
 }
 
 type SortField = 'rank' | 'strength' | 'worldRank' | 'combinedScore' | 'autonomousSkills' | 'driverSkills';
@@ -65,7 +68,7 @@ export function sortRankings(rankings: EventRanking[], rankBy: RankBy, field: So
 
 const dash = <span className="text-gray-400">—</span>;
 
-export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, notes }: RankingsTableProps) {
+export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, notes, teamHref }: RankingsTableProps) {
   const [sortField, setSortField] = useState<SortField>('rank');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
@@ -171,7 +174,9 @@ export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, n
                   </td>
                   <td className="px-3 py-3 sm:px-6 sm:py-4 max-w-[8.5rem] sm:max-w-none break-words">
                     <div className="flex flex-col">
-                      <span className="font-semibold text-gray-900">{team.teamNumber}</span>
+                      {teamHref
+                        ? <Link href={teamHref(team.teamNumber)} className="font-semibold text-gray-900 hover:underline">{team.teamNumber}</Link>
+                        : <span className="font-semibold text-gray-900">{team.teamNumber}</span>}
                       <span className="text-sm text-gray-600">{team.teamName}</span>
                       {notes?.[team.teamNumber.toUpperCase()] && (
                         <span className="mt-0.5" title={notes[team.teamNumber.toUpperCase()].note || 'My scouting note'}>

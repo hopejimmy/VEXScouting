@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { rankLabel } from '@/lib/grades';
@@ -14,11 +15,14 @@ export function VrcMatchCard({
     teamNumber,
     predictionMode,
     performanceMap,
+    teamHref,
 }: {
     match: Match;
     teamNumber: string;
     predictionMode: boolean;
     performanceMap: Record<string, PerformanceData>;
+    /** Where another team's number links (its matches in the event hub); plain text without it */
+    teamHref?: (team: string) => string;
 }) {
     const redAlliance = match.alliances.find(a => a.color === 'red');
     const blueAlliance = match.alliances.find(a => a.color === 'blue');
@@ -71,6 +75,7 @@ export function VrcMatchCard({
                                     isFocused={t.team.name === teamNumber}
                                     performanceData={performanceMap[t.team.name]}
                                     showAnalysis={predictionMode}
+                                    teamHref={teamHref}
                                 />
                             ))}
                         </div>
@@ -88,6 +93,7 @@ export function VrcMatchCard({
                                     isFocused={t.team.name === teamNumber}
                                     performanceData={performanceMap[t.team.name]}
                                     showAnalysis={predictionMode}
+                                    teamHref={teamHref}
                                 />
                             ))}
                         </div>
@@ -110,18 +116,26 @@ function TeamRow({
     isFocused,
     performanceData,
     showAnalysis,
+    teamHref,
 }: {
     team: any;
     isFocused: boolean;
     performanceData?: PerformanceData;
     showAnalysis: boolean;
+    teamHref?: (team: string) => string;
 }) {
     return (
         <div className={`flex justify-between items-center p-2 rounded ${isFocused ? 'bg-gray-100 ring-1 ring-gray-200' : ''}`}>
             <div className="flex items-center space-x-2">
-                <span className={`font-medium ${isFocused ? 'text-gray-900' : 'text-gray-600'}`}>
-                    {team.team.name}
-                </span>
+                {teamHref && !isFocused ? (
+                    <Link href={teamHref(team.team.name)} className="font-medium text-gray-600 hover:text-gray-900 hover:underline">
+                        {team.team.name}
+                    </Link>
+                ) : (
+                    <span className={`font-medium ${isFocused ? 'text-gray-900' : 'text-gray-600'}`}>
+                        {team.team.name}
+                    </span>
+                )}
             </div>
 
             <div className="flex items-center space-x-2">
