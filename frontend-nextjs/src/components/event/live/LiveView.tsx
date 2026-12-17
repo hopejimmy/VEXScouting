@@ -147,7 +147,7 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused 
   const bracket = useMemo(() => (program === 'VRC'
     ? buildBracket(data.matches, { done: finished, checkedAt: result.checkedAt, changedAt: data.changedAt ? Date.parse(data.changedAt) : null })
     : null), [data.matches, data.changedAt, program, finished, result.checkedAt]);
-  const finals = useMemo(() => (program === 'VEXIQ' ? iqFinals(data.matches, { done: finished }) : null), [data.matches, program, finished]);
+  const finals = useMemo(() => (program === 'VEXIQ' ? iqFinals(data.matches, { done: finished, ranks: rankMap(data.rankings) }) : null), [data.matches, data.rankings, program, finished]);
 
   // The segment follows the stage; a choice sticks until the stage changes
   const [choice, setChoice] = useState<{ segment: Segment; stage: Stage } | null>(null);

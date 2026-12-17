@@ -4,14 +4,13 @@
 // Played pairs by place, then the pairs still to play in order of play.
 
 import { Card, CardContent } from '@/components/ui/card';
-import { clock, rankMap, type LiveRanking } from '@/lib/live';
-import { ordinal, type FinalsRow, type IqFinals } from '@/lib/iqFinals';
+import { clock, matchKey, rankMap, type LiveRanking } from '@/lib/live';
+import { ordinal, rowKey, type FinalsRow, type IqFinals } from '@/lib/iqFinals';
 import { TeamName, type TeamMarks } from './MatchRow';
 
 export function IqFinalsBoard({ finals, rankings, marks }: { finals: IqFinals; rankings: readonly LiveRanking[]; marks: TeamMarks }) {
   const ranks = rankMap(rankings);
-  const played = finals.rows.filter(r => r.played).sort((a, b) => (a.place ?? 0) - (b.place ?? 0) || a.match.matchnum - b.match.matchnum);
-  const toPlay = finals.rows.filter(r => !r.played);
+  const played = finals.rows.filter(r => r.played).sort((a, b) => (a.place ?? 0) - (b.place ?? 0) || a.matches[0].matchnum - b.matches[0].matchnum);
   const mine = (r: FinalsRow) => !!marks.followed && r.teams.some(t => t.toUpperCase() === marks.followed);
   const pair = (r: FinalsRow) => (
     <span className="flex flex-wrap items-center gap-x-2">
@@ -40,19 +39,22 @@ export function IqFinalsBoard({ finals, rankings, marks }: { finals: IqFinals; r
           </thead>
           <tbody className="divide-y divide-gray-100">
             {played.map(r => (
-              <tr key={r.match.matchnum} className={mine(r) ? 'bg-indigo-50' : undefined} data-testid="live-iq-row" data-place={r.place ?? ''}>
+              <tr key={rowKey(r)} className={mine(r) ? 'bg-indigo-50' : undefined} data-testid="live-iq-row" data-place={r.place ?? ''}>
                 <td className={`py-1.5 tabular-nums ${r.place === 1 ? 'font-semibold text-amber-700' : 'text-gray-700'}`}>{r.place ? ordinal(r.place) : ''}</td>
                 <td className="py-1.5">{pair(r)}</td>
-                <td className="py-1.5 text-right font-semibold tabular-nums text-gray-900">{r.score}</td>
+                <td className="py-1.5 text-right font-semibold tabular-nums text-gray-900">
+                  {r.score}
+                  {r.replays.length > 0 && <span className="block text-xs font-normal text-gray-500">replay {r.replays.join(', ')}</span>}
+                </td>
               </tr>
             ))}
-            {toPlay.map((r, i) => {
-              const t = clock(r.match.scheduled);
+            {finals.upcoming.map(({ row: r, match, replay }, i) => {
+              const t = clock(match.scheduled);
               return (
-                <tr key={r.match.matchnum} className={mine(r) ? 'bg-indigo-50' : undefined} data-testid="live-iq-row" data-place="">
+                <tr key={matchKey(match)} className={mine(r) ? 'bg-indigo-50' : undefined} data-testid="live-iq-row" data-place="">
                   <td className="py-1.5 text-xs text-gray-500">{i === 0 ? 'Next' : ''}</td>
-                  <td className="py-1.5">{pair(r)}</td>
-                  <td className="py-1.5 text-right text-xs text-gray-500">{t || `Match ${r.match.matchnum}`}</td>
+                  <td className="py-1.5">{pair(r)}{replay && <span className="text-xs text-gray-500"> · replay for the tie</span>}</td>
+                  <td className="py-1.5 text-right text-xs text-gray-500">{t || `Match ${match.matchnum}`}</td>
                 </tr>
               );
             })}

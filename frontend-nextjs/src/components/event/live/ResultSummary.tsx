@@ -28,7 +28,7 @@ export function ResultSummary({ bracket, finals, rankings, marks }: {
       : `in ${state.round}`;
   } else if (me && finals) {
     const row = finalsRowOf(finals, me);
-    result = !row ? 'not in the finals' : row.place ? `finals ${ordinal(row.place)} (${row.score} pts)` : 'finals still to play';
+    result = !row ? 'not in the finals' : row.place ? `finals ${ordinal(row.place)} (${[`${row.score} pts`, ...row.replays.map(x => `replay ${x}`)].join(', ')})` : 'finals still to play';
   }
 
   return (
