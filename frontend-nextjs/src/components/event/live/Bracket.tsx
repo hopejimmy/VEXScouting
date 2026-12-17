@@ -1,11 +1,10 @@
 'use client';
 
-// VRC eliminations on the Live tab: champion banner, the followed team's
+// VRC eliminations on the Live tab: who leads the Final, the followed team's
 // alliance, the bracket (columns on desktop, one round at a time on phones)
 // and the alliances by seed.
 
 import { useState } from 'react';
-import { Trophy } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { clock, rankMap, roundName, type LiveRanking } from '@/lib/live';
 import { allianceOf, currentRound, pathOf, type Bracket, type BracketAlliance, type Pairing, type Side } from '@/lib/bracket';
@@ -21,7 +20,7 @@ const mineIn = (p: Pairing, team: string | null) =>
 export function Eliminations({ bracket, rankings, marks }: { bracket: Bracket; rankings: readonly LiveRanking[]; marks: TeamMarks }) {
   return (
     <div className="space-y-4" data-testid="live-elims">
-      <ChampionBanner bracket={bracket} marks={marks} />
+      <FinalLead bracket={bracket} />
       <MyAlliance bracket={bracket} marks={marks} />
       <DesktopBracket bracket={bracket} marks={marks} />
       <PhoneBracket bracket={bracket} marks={marks} />
@@ -30,21 +29,13 @@ export function Eliminations({ bracket, rankings, marks }: { bracket: Bracket; r
   );
 }
 
-function ChampionBanner({ bracket, marks }: { bracket: Bracket; marks: TeamMarks }) {
+/** Before the Final is decided: who leads it (the champions go in the results summary at the top). */
+function FinalLead({ bracket }: { bracket: Bracket }) {
   const f = bracket.final;
-  if (bracket.champion) {
-    return (
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="live-champion">
-        <Trophy className="h-4 w-4 text-amber-500" aria-hidden="true" />
-        <span className="font-semibold">Champions: {allianceName(bracket.champion)}</span>
-        <span className="flex flex-wrap gap-x-1">{bracket.champion.teams.map(t => <TeamName key={t} name={t} marks={marks} />)}</span>
-      </div>
-    );
-  }
   const lead = f?.leader ? f[f.leader].alliance : null;
-  if (!f || !lead || !f.games.some(g => g.played)) return null;
+  if (!f || f.decided || !lead || !f.games.some(g => g.played)) return null;
   return (
-    <p className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800" data-testid="live-champion">
+    <p className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2 text-sm text-gray-800" data-testid="live-final-lead">
       Final: {allianceName(lead)} leads {f.wins[f.leader!]}–{f.wins[other(f.leader!)]}
     </p>
   );
