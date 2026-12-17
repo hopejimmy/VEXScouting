@@ -97,11 +97,15 @@ const score = (m: LiveMatch, side: Side) => m.alliances.find(a => a.color === si
 const teamsOf = (m: LiveMatch, side: Side) =>
   (m.alliances.find(a => a.color === side)?.teams ?? []).map(t => t.team?.name ?? '').filter(Boolean);
 
+/** A Final with every listed game played is over once no new game has appeared for this long. */
+const FINAL_SETTLED_AFTER = 15 * 60_000;
+
 /**
  * The bracket, or null when the matches don't fit it (then list them).
- * `done`: the division is finished (a Final of one or two matches is over).
+ * `done`: the division is finished. `now`: for a Final of one or two games
+ * (no more games listed 15 min after the last one: it is over).
  */
-export function buildBracket(matches: readonly LiveMatch[], { done = false } = {}): Bracket | null {
+export function buildBracket(matches: readonly LiveMatch[], { done = false, now = Date.now() } = {}): Bracket | null {
   const elim = matches.filter(m => CHAIN.includes(m.round));
   if (!elim.length) return null;
   if (matches.some(m => m.round !== ROUND.practice && m.round !== ROUND.qualification && !CHAIN.includes(m.round))) return null;
@@ -123,8 +127,8 @@ export function buildBracket(matches: readonly LiveMatch[], { done = false } = {
   };
 
   const known = new Map<string, BracketAlliance>();
-  const allianceAt = (m: LiveMatch, side: Side, round: number, k: number, fromBye: boolean): BracketAlliance => {
-    const teams = teamsOf(m, side);
+  const allianceAt = (m: LiveMatch, color: Side, side: Side, round: number, k: number, fromBye: boolean): BracketAlliance => {
+    const teams = teamsOf(m, color);
     const key = allianceKey(teams);
     let a = known.get(key);
     if (!a) {
@@ -142,10 +146,16 @@ export function buildBracket(matches: readonly LiveMatch[], { done = false } = {
     for (let k = 1; k <= SIZE[round]; k++) {
       const games = elim.filter(m => m.round === round && m.instance === k).sort((a, b) => a.matchnum - b.matchnum);
       const source = (side: Side) => prev?.pairings[(side === 'red' ? 2 * k - 1 : 2 * k) - 1];
+      // The side each alliance of the first game belongs to: from the pairings that feed it, else its colour
+      const winnerOf = (src: Pairing | undefined) => (src?.decided && src.leader ? src[src.leader].alliance : null);
+      const flipped = games.length > 0 && (
+        allianceKey(teamsOf(games[0], 'blue')) === winnerOf(source('red'))?.key
+        || allianceKey(teamsOf(games[0], 'red')) === winnerOf(source('blue'))?.key);
       const slot = (side: Side): Slot => {
         const src = source(side);
         if (games.length) {
-          return { alliance: allianceAt(games[0], side, round, k, !!src?.bye), placeholder: '' };
+          const color: Side = flipped ? (side === 'red' ? 'blue' : 'red') : side;
+          return { alliance: allianceAt(games[0], color, side, round, k, !!src?.bye), placeholder: '' };
         }
         if (!src) return { alliance: null, placeholder: '' };                       // first round
         if (src.bye) return { alliance: src.red.alliance, placeholder: `Alliance ${slotSeed(round, k, side)}` };
@@ -154,19 +164,23 @@ export function buildBracket(matches: readonly LiveMatch[], { done = false } = {
       };
       const red = slot('red');
       const blue = slot('blue');
-      const gs: Game[] = games.map(m => {
+      const gs: Game[] = games.map((m, i) => {
         // A game listing the alliances the other way round still counts for the right one
         const swapped = !!blue.alliance && allianceKey(teamsOf(m, 'red')) === blue.alliance.key;
         const r = score(m, swapped ? 'blue' : 'red');
         const b = score(m, swapped ? 'red' : 'blue');
-        const played = isScored(m);
+        // 0-0 is not scored yet, unless a later game of the pairing is (a 0-0 tie, then the rematch)
+        const played = isScored(m) || games.slice(i + 1).some(isScored);
         return { match: m, red: r, blue: b, played, winner: !played ? null : r === b ? 'tie' : r > b ? 'red' : 'blue' };
       });
       const wins = { red: gs.filter(g => g.winner === 'red').length, blue: gs.filter(g => g.winner === 'blue').length };
       const leader: Side | null = wins.red > wins.blue ? 'red' : wins.blue > wins.red ? 'blue' : null;
       const open = gs.some(g => !g.played);
+      const last = games[games.length - 1];
+      const lastAt = Date.parse(last?.started ?? last?.scheduled ?? '');
+      const settled = !open && Number.isFinite(lastAt) && now - lastAt >= FINAL_SETTLED_AFTER;
       const decided = !!leader && (round === ROUND.final
-        ? wins[leader] >= 2 || (done && !open)
+        ? wins[leader] >= 2 || (!open && (done || settled))
         : !open);
       pairings.push({
         round, instance: k, label: pairingLabel(round, k),

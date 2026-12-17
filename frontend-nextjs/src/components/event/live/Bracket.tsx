@@ -116,14 +116,17 @@ function DesktopBracket({ bracket, marks }: { bracket: Bracket; marks: TeamMarks
 }
 
 function PhoneBracket({ bracket, marks }: { bracket: Bracket; marks: TeamMarks }) {
-  const [chosen, setChosen] = useState<number | null>(null);
-  const shown = bracket.rounds.find(r => r.round === (chosen ?? currentRound(bracket))) ?? bracket.rounds[0];
+  // A tapped round sticks until the round being played moves on
+  const live = currentRound(bracket);
+  const [choice, setChoice] = useState<{ round: number; live: number } | null>(null);
+  const pick = choice?.live === live ? choice.round : live;
+  const shown = bracket.rounds.find(r => r.round === pick) ?? bracket.rounds[0];
   return (
     <div className="space-y-3 lg:hidden" data-testid="live-bracket-phone">
       <div role="group" aria-label="Round" className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-0.5">
         {bracket.rounds.map(r => (
-          <button key={r.round} type="button" aria-pressed={r.round === shown.round} onClick={() => setChosen(r.round)}
-            aria-label={roundName(r.round, 'VRC')}
+          <button key={r.round} type="button" aria-pressed={r.round === shown.round} onClick={() => setChoice({ round: r.round, live })}
+            title={roundName(r.round, 'VRC')}
             className={`rounded-md px-3 py-1.5 text-sm font-medium ${r.round === shown.round ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
             {r.short}
           </button>

@@ -111,6 +111,48 @@ test('a Final of one game: leading until the division is done', () => {
   assert.deepEqual(build(rows, true).champion?.teams, ['1A', '2A']);
 });
 
+test('a Final of one game on the day: over 15 min after it when no other game is listed', () => {
+  const now = Date.parse('2026-12-19T17:30:00Z');
+  const final = (startedMinAgo: number) => {
+    const m = row([F, 1, 1, ['1A', '2A'], 90, 60, ['3A', '4A']]);
+    m.started = new Date(now - startedMinAgo * 60_000).toISOString();
+    return buildBracket([m], { now })!;
+  };
+  assert.equal(final(5).champion, null, 'a second game may still be listed');
+  assert.equal(final(5).final?.leader, 'red');
+  assert.deepEqual(final(20).champion?.teams, ['1A', '2A']);
+  assert.deepEqual(final(20).alliances.find(a => a.alliance.teams.includes('3A'))?.state, { kind: 'out', round: 'F' });
+  // 1-1 after two games is never over on time alone
+  const two = [row([F, 1, 1, ['1A', '2A'], 90, 60, ['3A', '4A']]), row([F, 1, 2, ['1A', '2A'], 50, 70, ['3A', '4A']])];
+  two.forEach(m => { m.started = new Date(now - 60 * 60_000).toISOString(); });
+  assert.equal(buildBracket(two, { now })!.champion, null);
+});
+
+test('a 0-0 game counts as played once a later game of the pairing is scored', () => {
+  const rows: Row[] = [[SF, 1, 1, ['1A', '2A'], 0, 0, ['3A', '4A']], [SF, 1, 2, ['1A', '2A'], 40, 60, ['3A', '4A']], [SF, 2, 1, ['5A', '6A'], 80, 20, ['7A', '8A']]];
+  const p = build(rows).rounds[0].pairings[0];
+  assert.equal(p.games[0].played, true);
+  assert.equal(p.games[0].winner, 'tie');
+  assert.equal(p.decided, true);
+  assert.equal(p.leader, 'blue');
+});
+
+test('a first game listing the alliances the other way round: sides (and a bye\'s seed) follow the bracket', () => {
+  // 6 alliances: QF #2, #4 only; seed 1 has a bye into SF 1 red, but its first SF game lists it blue
+  const rows: Row[] = [
+    [QF, 2, 1, ['4A', '4B'], 90, 30, ['5A', '5B']],
+    [QF, 4, 1, ['3A', '3B'], 80, 70, ['6A', '6B']],
+    [SF, 1, 1, ['4A', '4B'], 50, 100, ['1A', '1B']],
+  ];
+  const b = build(rows);
+  const sf1 = b.rounds[1].pairings[0];
+  assert.equal(sf1.red.alliance?.teams[0], '1A', 'the bye alliance is on its bracket side');
+  assert.equal(sf1.red.alliance?.seed, 1);
+  assert.equal(sf1.blue.alliance?.seed, 4);
+  assert.deepEqual([sf1.games[0].red, sf1.games[0].blue], [100, 50]);
+  assert.equal(sf1.leader, 'red');
+});
+
 test('a 0-0 forfeit counts once the winner shows up in the next round', () => {
   const rows: Row[] = [
     [SF, 1, 1, ['1A', '2A'], 0, 0, ['3A', '4A']],
