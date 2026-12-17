@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { rankLabel } from '@/lib/grades';
@@ -10,9 +11,11 @@ interface VexiqMatchCardProps {
     match: Match;
     teamNumber: string;
     skillsMap: Record<string, TeamDriverSkills>;
+    /** Where a partner's number links (its matches in the event hub); plain text without it */
+    teamHref?: (team: string) => string;
 }
 
-export function VexiqMatchCard({ match, teamNumber, skillsMap }: VexiqMatchCardProps) {
+export function VexiqMatchCard({ match, teamNumber, skillsMap, teamHref }: VexiqMatchCardProps) {
     // VEXIQ is cooperative: the "red" and "blue" fields are partners, not opponents.
     // Flatten all teams from every alliance and split into focused vs. partners.
     const allTeams = match.alliances.flatMap(a => a.teams);
@@ -45,7 +48,7 @@ export function VexiqMatchCard({ match, teamNumber, skillsMap }: VexiqMatchCardP
                     <TeamPanel role="you" team={focused?.team.name ?? teamNumber} skills={skillsMap[focused?.team.name ?? teamNumber]} sitting={focused?.sitting} />
                     <div className="flex items-center justify-center text-slate-400 font-bold text-2xl px-1">+</div>
                     {partners.length > 0 ? (
-                        <TeamPanel role="partner" team={partners[0].team.name} skills={skillsMap[partners[0].team.name]} sitting={partners[0].sitting} />
+                        <TeamPanel role="partner" team={partners[0].team.name} skills={skillsMap[partners[0].team.name]} sitting={partners[0].sitting} href={teamHref?.(partners[0].team.name)} />
                     ) : (
                         <PartnerPlaceholder />
                     )}
@@ -56,7 +59,7 @@ export function VexiqMatchCard({ match, teamNumber, skillsMap }: VexiqMatchCardP
                 {partners.length > 1 && (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
                         {partners.slice(1).map(p => (
-                            <TeamPanel key={p.team.id} role="partner" team={p.team.name} skills={skillsMap[p.team.name]} sitting={p.sitting} />
+                            <TeamPanel key={p.team.id} role="partner" team={p.team.name} skills={skillsMap[p.team.name]} sitting={p.sitting} href={teamHref?.(p.team.name)} />
                         ))}
                     </div>
                 )}
@@ -70,11 +73,13 @@ function TeamPanel({
     team,
     skills,
     sitting,
+    href,
 }: {
     role: 'you' | 'partner';
     team: string;
     skills?: TeamDriverSkills;
     sitting?: boolean;
+    href?: string;
 }) {
     const isYou = role === 'you';
     const panelClasses = isYou
@@ -89,7 +94,9 @@ function TeamPanel({
                 {isYou ? 'YOU' : 'PARTNER'}
             </div>
             <div className="mt-1 flex items-center justify-center gap-2">
-                <span className="font-bold text-[15px] text-slate-900">{team}</span>
+                {href
+                    ? <Link href={href} className="font-bold text-[15px] text-slate-900 hover:underline">{team}</Link>
+                    : <span className="font-bold text-[15px] text-slate-900">{team}</span>}
                 {typeof skills?.rank === 'number' && (
                     <Badge variant="outline" className="text-[10px] font-normal text-gray-500 bg-white h-5 px-1.5">
                         {rankLabel(skills.rank, skills.grade)}

@@ -4,6 +4,7 @@
 // VRC:    Q12  10:42 · Field 2 │ 1234A 5678B  42 – 37  9012C 3456D   (winner bold, loser dimmed)
 // VEX IQ: Q12  10:42 · Field 1 │ 1234A + 5678B · 34 pts              (one shared score)
 
+import Link from 'next/link';
 import { Star } from 'lucide-react';
 import { clock, isScored, matchLabel, winner, type LiveAlliance, type LiveMatch, type Program } from '@/lib/live';
 
@@ -12,6 +13,16 @@ export interface TeamMarks {
   followed: string | null;
   /** Favorites, upper-cased */
   favorites: ReadonlySet<string>;
+  /** Where a team's number links (its matches on the My team tab); plain text without it */
+  href?: (team: string) => string;
+}
+
+/** A team number as a link to that team's matches, or plain text without `marks.href` */
+export function TeamLink({ team, marks, className = '', children }: {
+  team: string; marks: TeamMarks; className?: string; children: React.ReactNode;
+}) {
+  if (!marks.href) return <span className={className}>{children}</span>;
+  return <Link href={marks.href(team)} className={`hover:underline ${className}`}>{children}</Link>;
 }
 
 export function TeamName({ name, sitting, marks }: { name: string; sitting?: boolean; marks: TeamMarks }) {
@@ -22,7 +33,7 @@ export function TeamName({ name, sitting, marks }: { name: string; sitting?: boo
     <span className={`inline-flex items-center gap-0.5 whitespace-nowrap rounded px-1 ${me ? 'bg-indigo-100 font-bold text-indigo-800' : ''} ${sitting ? 'line-through opacity-60' : ''}`}
       title={sitting ? `${name} sits out` : undefined} data-team={n}>
       {fav && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
-      {name}
+      <TeamLink team={n} marks={marks}>{name}</TeamLink>
     </span>
   );
 }

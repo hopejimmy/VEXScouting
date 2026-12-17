@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  ArrowDown, ArrowUp, ClipboardList, Download, FileUp, ListOrdered, Pencil, Plus, Search, Trash2, Users, Check,
+  ArrowDown, ArrowUp, ClipboardList, Download, FileUp, ListOrdered, Pencil, Plus, Search, Trash2, Users, Check, UserRound,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -39,10 +39,13 @@ export interface ScoutEventViewProps {
   showTitle?: boolean;
   /** Where "Event rankings" goes (default: the rankings page) */
   rankingsHref?: string;
+  /** Where a team's number links (its matches in the event hub; the team's page stays an icon
+   *  next to it). Without it the number links to the team's page */
+  teamHref?: (team: string) => string;
 }
 
 export function ScoutEventView({
-  eventId, matchType: urlMatchType, season, eventName: eventNameParam = null, showTitle = true, rankingsHref: rankingsHrefProp,
+  eventId, matchType: urlMatchType, season, eventName: eventNameParam = null, showTitle = true, rankingsHref: rankingsHrefProp, teamHref,
 }: ScoutEventViewProps) {
   const scouting = useScouting();
   const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, 'All', undefined, season, true);
@@ -301,9 +304,19 @@ export function ScoutEventView({
               return (
                 <div key={k} data-team={k} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                   <div className="w-32 shrink-0">
-                    <Link href={`/team/${encodeURIComponent(t.teamNumber)}?matchType=${matchType}`} className="font-semibold text-gray-900 hover:underline">
-                      {t.teamNumber}
-                    </Link>
+                    {teamHref ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Link href={teamHref(t.teamNumber)} className="font-semibold text-gray-900 hover:underline">{t.teamNumber}</Link>
+                        <Link href={`/team/${encodeURIComponent(t.teamNumber)}?matchType=${matchType}`} title="Team page"
+                          aria-label={`${t.teamNumber} team page`} className="text-gray-400 hover:text-gray-700">
+                          <UserRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
+                      </span>
+                    ) : (
+                      <Link href={`/team/${encodeURIComponent(t.teamNumber)}?matchType=${matchType}`} className="font-semibold text-gray-900 hover:underline">
+                        {t.teamNumber}
+                      </Link>
+                    )}
                     <div className="truncate text-xs text-gray-500" title={t.teamName ?? ''}>{t.teamName}</div>
                   </div>
                   <div className="flex w-40 shrink-0 items-center gap-2 whitespace-nowrap text-xs text-gray-600">

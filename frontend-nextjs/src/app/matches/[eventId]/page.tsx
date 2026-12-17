@@ -166,7 +166,8 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
   const href = (p: Partial<HubParams>) => hubHref(eventId, { returnUrl: params.returnUrl, ...p });
   const tabHref = (t: HubTab) => href({ tab: t, team: params.team, division: params.division });
-  // A team's matches (My team tab), from a team in Skills or Awards
+  // A team's matches (My team tab), from a team number anywhere in the hub; a new history
+  // entry, so Back returns to the list it was picked from
   const teamHref = (n: string) => href({ tab: 'team', team: n, division: params.division });
 
   // The event's skills ranking and awards: their tabs show once they exist
@@ -175,7 +176,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   const awards = awardsQ.data?.data.awards ?? NO_AWARDS;
   const hasSkills = !!skillsQ.data?.data.teams.length;
   const viewedAwards = awardsOf(awards, viewed);
-  const marks = { followed: viewed, favorites: favNumbers };
+  const marks = { followed: viewed, favorites: favNumbers, href: teamHref };
 
   const onPick = (team: FollowedTeam | null) => {
     myTeam.setFollowed(program, team, eventId);
@@ -320,6 +321,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
             highlightTeam={viewed ?? undefined}
             showTitle={false}
             scoutHref={tabHref('scouting')}
+            teamHref={teamHref}
           />
         )
       ) : tab === 'team' ? (
@@ -328,11 +330,11 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
           division={multi ? teamDiv.division : divisions[0] ?? null} divisionPending={multi && teamDiv.pending}
           season={season} onChoose={() => setSwitcherOpen(true)} awards={viewedAwards}
           teamsHref={href({ tab: 'teams', team: params.team, division: ALL_DIVISIONS })}
-          rankingsHref={tabHref('teams')}
+          rankingsHref={tabHref('teams')} teamHref={teamHref}
         />
       ) : (
         <ScoutEventView eventId={eventId} matchType={program} season={season} eventName={ev.name}
-          showTitle={false} rankingsHref={tabHref('teams')} />
+          showTitle={false} rankingsHref={tabHref('teams')} teamHref={teamHref} />
       )}
 
       <TeamSwitcher open={switcherOpen} onOpenChange={setSwitcherOpen} teams={teams} teamsError={teamsQ.isError}
@@ -341,7 +343,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   );
 }
 
-function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPending, season, onChoose, teamsHref, rankingsHref, awards }: {
+function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPending, season, onChoose, teamsHref, rankingsHref, teamHref, awards }: {
   ev: EventDetails;
   viewed: string | null;
   programTeam: FollowedTeam | null;
@@ -352,6 +354,7 @@ function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPendi
   onChoose: () => void;
   teamsHref: string;
   rankingsHref: string;
+  teamHref: (team: string) => string;
   /** The viewed team's awards here */
   awards: readonly EventAward[];
 }) {
@@ -418,6 +421,7 @@ function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPendi
         eventEnd={ev.end}
         showTitle={false}
         rankingsHref={rankingsHref}
+        teamHref={teamHref}
       />
     </>
   );
