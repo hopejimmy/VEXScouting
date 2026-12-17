@@ -1,9 +1,11 @@
 'use client';
 
 // The event hub: one page per event with the event's header, the team followed
-// at this event ("Following: 1234A ▾"), a division picker and tabs: Live (the
-// division's matches and standings, refreshing during the event), Teams (the
-// event's teams ranked), My team (the team's matches) and Scouting.
+// at this event ("Following: 1234A ▾", with its awards here), a division picker
+// and tabs: Live (the division's matches and standings, refreshing during the
+// event), Skills (the event's skills ranking) and Awards (both once the event
+// has them), Teams (the event's teams ranked), My team (the team's matches)
+// and Scouting.
 // URL: /matches/[eventId]?tab=&team=&division=&returnUrl= (see lib/eventHub.ts).
 
 import { Suspense, useEffect, useMemo, useState } from 'react';
@@ -19,6 +21,10 @@ import { ScoutEventView } from '@/components/event/ScoutEventView';
 import { TeamEventView } from '@/components/event/TeamEventView';
 import { TeamSwitcher } from '@/components/event/hub/TeamSwitcher';
 import { LiveView } from '@/components/event/live/LiveView';
+import { EventSkillsView } from '@/components/event/extras/EventSkillsView';
+import { AwardChips, EventAwardsView, TeamAwardsStrip } from '@/components/event/extras/EventAwardsView';
+import { useEventAwards, useEventSkills } from '@/hooks/useEventExtras';
+import { awardsOf, type EventAward } from '@/lib/eventExtras';
 import { LIVE_PAGE_ON } from '@/hooks/useLiveDivision';
 import { useEventDetails, useTeamDivision, type EventDetails } from '@/hooks/useEventDetails';
 import { useEventRankings } from '@/hooks/useEventRankings';
@@ -97,6 +103,7 @@ function BackLink({ returnUrl }: { returnUrl: string | null }) {
 }
 
 const PROGRAM_LABEL = { VRC: 'VRC', VEXIQ: 'VEX IQ' } as const;
+const NO_AWARDS: EventAward[] = [];
 const badge = 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium';
 
 function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: React.ReactNode }) {
@@ -159,6 +166,16 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
   const href = (p: Partial<HubParams>) => hubHref(eventId, { returnUrl: params.returnUrl, ...p });
   const tabHref = (t: HubTab) => href({ tab: t, team: params.team, division: params.division });
+  // A team's matches (My team tab), from a team in Skills or Awards
+  const teamHref = (n: string) => href({ tab: 'team', team: n, division: params.division });
+
+  // The event's skills ranking and awards: their tabs show once they exist
+  const skillsQ = useEventSkills(eventId, ready && tab === 'skills');
+  const awardsQ = useEventAwards(eventId);
+  const awards = awardsQ.data?.data.awards ?? NO_AWARDS;
+  const hasSkills = !!skillsQ.data?.data.teams.length;
+  const viewedAwards = awardsOf(awards, viewed);
+  const marks = { followed: viewed, favorites: favNumbers };
 
   const onPick = (team: FollowedTeam | null) => {
     myTeam.setFollowed(program, team, eventId);
@@ -220,6 +237,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
               )}
             </span>
           )}
+          {viewed && <AwardChips awards={viewedAwards} href={tabHref('awards')} />}
           {ready && (tab === 'teams' || tab === 'live') && multi && (
             <label className="ml-auto inline-flex items-center gap-2 text-sm text-gray-700">
               <span className="sr-only sm:not-sr-only">Division</span>
@@ -261,7 +279,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
       <nav aria-label="Event sections" className="-mx-4 mb-6 overflow-x-auto border-b border-gray-200 px-4 sm:mx-0 sm:px-0">
         <ul className="flex gap-1">
-          {hubTabs(LIVE_PAGE_ON).map(t => (
+          {hubTabs(LIVE_PAGE_ON, { skills: hasSkills, awards: awards.length > 0 }, linkTab).map(t => (
             <li key={t.id}>
               <Link href={tabHref(t.id)} replace scroll={false} aria-current={ready && tab === t.id ? 'page' : undefined}
                 className={`inline-block whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${ready && tab === t.id
@@ -281,9 +299,15 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
           program={program}
           division={liveDivision}
           divisionPending={liveDivisionPending}
-          marks={{ followed: viewed, favorites: favNumbers }}
+          marks={marks}
           myTeams={liveTeams}
+          awards={awards}
+          awardsHref={tabHref('awards')}
         />
+      ) : tab === 'skills' ? (
+        <EventSkillsView q={skillsQ} marks={marks} teamHref={teamHref} />
+      ) : tab === 'awards' ? (
+        <EventAwardsView q={awardsQ} marks={marks} teamHref={teamHref} />
       ) : tab === 'teams' ? (
         (
           <EventRankingsView
@@ -302,7 +326,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
         <MyTeamTab
           ev={ev} viewed={viewed} programTeam={programTeam} attending={attending}
           division={multi ? teamDiv.division : divisions[0] ?? null} divisionPending={multi && teamDiv.pending}
-          season={season} onChoose={() => setSwitcherOpen(true)}
+          season={season} onChoose={() => setSwitcherOpen(true)} awards={viewedAwards}
           teamsHref={href({ tab: 'teams', team: params.team, division: ALL_DIVISIONS })}
           rankingsHref={tabHref('teams')}
         />
@@ -317,7 +341,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   );
 }
 
-function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPending, season, onChoose, teamsHref, rankingsHref }: {
+function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPending, season, onChoose, teamsHref, rankingsHref, awards }: {
   ev: EventDetails;
   viewed: string | null;
   programTeam: FollowedTeam | null;
@@ -328,6 +352,8 @@ function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPendi
   onChoose: () => void;
   teamsHref: string;
   rankingsHref: string;
+  /** The viewed team's awards here */
+  awards: readonly EventAward[];
 }) {
   const choose = <Button className="mt-4" onClick={onChoose}>Choose a team</Button>;
   if (!viewed) {
@@ -362,31 +388,38 @@ function MyTeamTab({ ev, viewed, programTeam, attending, division, divisionPendi
       </div>
     );
   }
+  const won = <TeamAwardsStrip team={viewed} awards={awards} />;
   if (!division) {
     return (
-      <Card className="border-dashed">
-        <CardContent className="p-10 text-center">
-          <p className="text-gray-700">{viewed}&apos;s division isn&apos;t known yet: division lists come out with the match schedule.</p>
-          <Button asChild variant="outline" className="mt-4"><Link href={teamsHref} replace scroll={false}>See all teams</Link></Button>
-        </CardContent>
-      </Card>
+      <>
+        {won}
+        <Card className="border-dashed">
+          <CardContent className="p-10 text-center">
+            <p className="text-gray-700">{viewed}&apos;s division isn&apos;t known yet: division lists come out with the match schedule.</p>
+            <Button asChild variant="outline" className="mt-4"><Link href={teamsHref} replace scroll={false}>See all teams</Link></Button>
+          </CardContent>
+        </Card>
+      </>
     );
   }
   return (
-    <TeamEventView
-      key={viewed}
-      teamNumber={viewed}
-      eventId={String(ev.id)}
-      divisionId={String(division.id)}
-      divisionName={division.name}
-      matchType={ev.matchType}
-      season={season}
-      eventName={ev.name}
-      eventStart={ev.start}
-      eventEnd={ev.end}
-      showTitle={false}
-      rankingsHref={rankingsHref}
-    />
+    <>
+      {won}
+      <TeamEventView
+        key={viewed}
+        teamNumber={viewed}
+        eventId={String(ev.id)}
+        divisionId={String(division.id)}
+        divisionName={division.name}
+        matchType={ev.matchType}
+        season={season}
+        eventName={ev.name}
+        eventStart={ev.start}
+        eventEnd={ev.end}
+        showTitle={false}
+        rankingsHref={rankingsHref}
+      />
+    </>
   );
 }
 

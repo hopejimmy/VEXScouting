@@ -65,6 +65,15 @@ test('hubTabs: Live first, left out when turned off', () => {
   assert.deepEqual(hubTabs(false).map(t => t.id), ['teams', 'team', 'scouting']);
 });
 
+test('hubTabs: Skills and Awards once the event has them, or when a link opens them', () => {
+  assert.deepEqual(hubTabs(true, { skills: true, awards: true }).map(t => t.id), ['live', 'skills', 'awards', 'teams', 'team', 'scouting']);
+  assert.deepEqual(hubTabs(true, { awards: true }).map(t => t.id), ['live', 'awards', 'teams', 'team', 'scouting']);
+  assert.deepEqual(hubTabs(false, { skills: true }).map(t => t.id), ['skills', 'teams', 'team', 'scouting']);
+  assert.deepEqual(hubTabs(true, {}, 'skills').map(t => t.id), ['live', 'skills', 'teams', 'team', 'scouting']);
+  assert.equal(parseHubParams(new URLSearchParams('tab=skills')).tab, 'skills');
+  assert.equal(parseHubParams(new URLSearchParams('tab=awards')).tab, 'awards');
+});
+
 test('localDate: the date part of the event\'s own time', () => {
   assert.equal(localDate('2026-12-18T00:00:00-05:00'), '2026-12-18');
   assert.equal(localDate(null), '');

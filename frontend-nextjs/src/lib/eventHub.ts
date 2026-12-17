@@ -7,9 +7,11 @@ import { isDateKey } from './matches.ts';
 import type { FollowedTeam } from './myTeam.ts';
 import type { EventRanking, Team } from '@/types/skills';
 
-export type HubTab = 'live' | 'teams' | 'team' | 'scouting';
+export type HubTab = 'live' | 'skills' | 'awards' | 'teams' | 'team' | 'scouting';
 export const HUB_TABS: readonly { id: HubTab; label: string }[] = [
   { id: 'live', label: 'Live' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'awards', label: 'Awards' },
   { id: 'teams', label: 'Teams' },
   { id: 'team', label: 'My team' },
   { id: 'scouting', label: 'Scouting' },
@@ -77,8 +79,15 @@ export function defaultTab(startDate: string, today: string, hasTeam: boolean, l
   return liveOn ? 'live' : hasTeam ? 'team' : 'teams';
 }
 
-/** The hub's tabs, without Live when it is turned off. */
-export const hubTabs = (liveOn: boolean) => HUB_TABS.filter(t => liveOn || t.id !== 'live');
+/**
+ * The hub's tabs: without Live when it is turned off; Skills and Awards only
+ * once the event has them (or when they are the tab shown, from a link).
+ */
+export const hubTabs = (liveOn: boolean, has: { skills?: boolean; awards?: boolean } = {}, current: HubTab | null = null) =>
+  HUB_TABS.filter(t => (t.id === 'live' ? liveOn
+    : t.id === 'skills' ? has.skills || current === 'skills'
+    : t.id === 'awards' ? has.awards || current === 'awards'
+    : true));
 
 /** The event's local date from its start (e.g. "2026-12-18T00:00:00-05:00"). */
 export const localDate = (iso: string | null | undefined) => (iso && isDateKey(iso.slice(0, 10)) ? iso.slice(0, 10) : '');
