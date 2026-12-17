@@ -14,7 +14,7 @@ export interface TeamMarks {
   favorites: ReadonlySet<string>;
 }
 
-function TeamName({ name, sitting, marks }: { name: string; sitting?: boolean; marks: TeamMarks }) {
+export function TeamName({ name, sitting, marks }: { name: string; sitting?: boolean; marks: TeamMarks }) {
   const n = name.toUpperCase();
   const me = n === marks.followed;
   const fav = marks.favorites.has(n);
