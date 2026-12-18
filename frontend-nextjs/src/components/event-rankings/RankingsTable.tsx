@@ -7,8 +7,7 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { TierChip } from '@/components/team/TierChip';
 import type { EventRanking } from '@/types/skills';
-import { RatingDisplay } from '@/components/scouting/RatingStars';
-import type { TeamNote } from '@/lib/scouting';
+import { HubNoteButton } from '@/components/scouting/HubNotes';
 
 export type RankBy = 'strength' | 'skills';
 
@@ -19,8 +18,6 @@ interface RankingsTableProps {
   rankBy: RankBy;
   // Show the Strength column (VRC)
   showStrength: boolean;
-  // My scouting notes at this event, by team number (upper case)
-  notes?: Record<string, TeamNote>;
   // Where a team's number links (its matches in the event hub); plain text without it
   teamHref?: (team: string) => string;
 }
@@ -68,7 +65,7 @@ export function sortRankings(rankings: EventRanking[], rankBy: RankBy, field: So
 
 const dash = <span className="text-gray-400">—</span>;
 
-export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, notes, teamHref }: RankingsTableProps) {
+export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, teamHref }: RankingsTableProps) {
   const [sortField, setSortField] = useState<SortField>('rank');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
 
@@ -178,12 +175,7 @@ export function RankingsTable({ rankings, highlightTeam, rankBy, showStrength, n
                         ? <Link href={teamHref(team.teamNumber)} className="font-semibold text-gray-900 hover:underline">{team.teamNumber}</Link>
                         : <span className="font-semibold text-gray-900">{team.teamNumber}</span>}
                       <span className="text-sm text-gray-600">{team.teamName}</span>
-                      {notes?.[team.teamNumber.toUpperCase()] && (
-                        <span className="mt-0.5" title={notes[team.teamNumber.toUpperCase()].note || 'My scouting note'}>
-                          <RatingDisplay rating={notes[team.teamNumber.toUpperCase()].rating} size="xs" />
-                          {notes[team.teamNumber.toUpperCase()].rating == null && <span className="text-xs text-amber-700">Noted</span>}
-                        </span>
-                      )}
+                      <HubNoteButton number={team.teamNumber} />
                     </div>
                   </td>
                   {showStrength && (

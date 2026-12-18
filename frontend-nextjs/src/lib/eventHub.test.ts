@@ -143,3 +143,12 @@ test('legacyHubHref: old event links land on the same view in the hub', () => {
     '/matches/64533?tab=teams&team=1831P', 'unsafe way back and bad division dropped; first of repeated params');
   assert.equal(legacyHubHref('scout', '64533abc', {}), '/matches', 'a malformed event ID: the Matches list');
 });
+
+test('Live detail links pin the division and preserve the viewed team', () => {
+  const link = hubHref(42, { tab: 'live', division: 3, team: '10B', match: '2-1-18' });
+  const params = parseHubParams(new URL(link, 'https://example.org').searchParams);
+  assert.deepEqual(params, { tab: 'live', division: 3, team: '10B', match: '2-1-18', returnUrl: null });
+  for (const query of ['tab=team&match=2-1-18', 'tab=live&match=Q18', 'tab=live&match=2-1-18x']) {
+    assert.equal(parseHubParams(new URLSearchParams(query)).match, undefined);
+  }
+});

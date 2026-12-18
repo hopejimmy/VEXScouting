@@ -39,13 +39,14 @@ export interface ScoutEventViewProps {
   showTitle?: boolean;
   /** Where "Event rankings" goes (default: the rankings page) */
   rankingsHref?: string;
+  followed?: string;
   /** Where a team's number links (its matches in the event hub; the team's page stays an icon
    *  next to it). Without it the number links to the team's page */
   teamHref?: (team: string) => string;
 }
 
 export function ScoutEventView({
-  eventId, matchType: urlMatchType, season, eventName: eventNameParam = null, showTitle = true, rankingsHref: rankingsHrefProp, teamHref,
+  eventId, matchType: urlMatchType, season, eventName: eventNameParam = null, showTitle = true, rankingsHref: rankingsHrefProp, teamHref, followed,
 }: ScoutEventViewProps) {
   const scouting = useScouting();
   const { data, isLoading, error } = useEventRankings(eventId, urlMatchType, 'All', undefined, season, true);
@@ -112,12 +113,13 @@ export function ScoutEventView({
     const order = new Map(teams.map((t, i) => [t.teamNumber, i]));
     const apiOrder = (a: EventRanking, b: EventRanking) => (order.get(a.teamNumber) ?? 0) - (order.get(b.teamNumber) ?? 0);
     return [...list].sort((a, b) =>
-      sort === 'number' ? byNumber(a.teamNumber, b.teamNumber)
+      Number(teamKey(b.teamNumber) === followed) - Number(teamKey(a.teamNumber) === followed) ||
+      (sort === 'number' ? byNumber(a.teamNumber, b.teamNumber)
         : (sort === 'rating' ? rating(b) - rating(a)
           : sort === 'strength' ? desc(a.strength, b.strength)
           : desc(a.combinedScore, b.combinedScore))
-          || apiOrder(a, b));
-  }, [teams, notes, query, show, activeTag, sort, pickList]);
+          || apiOrder(a, b)));
+  }, [teams, notes, query, show, activeTag, sort, pickList, followed]);
 
   const exportJson = () => {
     const file = scouting.exportData([eventId]);
@@ -304,6 +306,7 @@ export function ScoutEventView({
               return (
                 <div key={k} data-team={k} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
                   <div className="w-32 shrink-0">
+                    {k === followed && <span className="block text-xs font-semibold text-indigo-700">Following</span>}
                     {teamHref ? (
                       <span className="inline-flex items-center gap-1">
                         <Link href={teamHref(t.teamNumber)} className="font-semibold text-gray-900 hover:underline">{t.teamNumber}</Link>

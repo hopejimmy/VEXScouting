@@ -86,6 +86,8 @@ const guide: Guide = {
             every minute while matches are played (times are in your time zone). Once the finals start, <b>Finals</b> shows each pair&apos;s
             score and place as they play, and the pairs still to come; when the last pair has played, the champions and how the team you follow did
             appear at the top. <b>Teams</b> ranks every registered team,
+            Tap a Live match row to see the teamwork score and partners.
+            Tap <b>+ Note</b> or your rating in Live standings or Teams to edit scouting notes. The team you follow appears first in Scouting.
             <b> My team</b> shows your team&apos;s matches and <b>Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
             are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
             opens the event page on that team. Tap any team number on these tabs to see that team&apos;s matches on <b>My team</b>, where
