@@ -31,7 +31,8 @@
 //   lib/prediction.ts  match prediction                                   lib/scouting.ts notes storage
 // Data (react-query hooks; all from the backend, never from RobotEvents directly)
 //   hooks/useEventSearch    GET /api/events                (backend services/eventSearch.js)
-//   hooks/useEventDetails   GET /api/events/:id            (header, divisions; a team's division)
+//   hooks/useEventDetails   GET /api/events/:id            (header, divisions)
+//                           useTeamDivision: GET /api/events/:id/teams/:n/division   (a team's division)
 //   hooks/useLiveDivision   GET /api/events/:id/live?division=   polls each time the server's copy
 //                           expires, with the ETag (304 when unchanged); never in a hidden tab,
 //                           and no more once the event is finished
