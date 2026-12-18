@@ -284,6 +284,7 @@ test('behind: a stalled field makes the event later as time goes by (estimates n
   assert.equal(estimatedStart(ms[2], stalled), T0 + 90 * MIN, 'Q3: now');
   assert.equal(estimatedStart(ms[3], stalled), T0 + 92 * MIN, 'Q4: 2 min after');
   assert.equal(behind(null, T0), null);
+  assert.equal(behind(d, T0 + (4 + 4 * 60) * MIN), null, 'Q3 over 3 h overdue (left for the next day): schedule as is');
   const allDone = scheduleDelay([m(Q, 1, { at: 0, started: 40, red: 5 }), m(Q, 2, { at: 2, started: 42 })])!;
   assert.equal(allDone.next, null);
   assert.equal(behind(allDone, T0 + 300 * MIN), allDone, 'nothing left to wait for');

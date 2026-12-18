@@ -252,9 +252,12 @@ export function scheduleDelay(matches: readonly LiveMatch[]): Delay | null {
 /**
  * The delay as of now: when the next match is overdue even with the delay (the
  * field stalled), the event is at least that late, so estimates never fall in the past.
+ * Over 3 h overdue (left unplayed, moved to the next day, data stopped) the
+ * gap means nothing: null, so the schedule shows as is.
  */
 export function behind(delay: Delay | null, now: number): Delay | null {
   if (!delay || delay.next == null || now - delay.next <= delay.ms) return delay;
+  if (now - delay.next > LATE_MAX) return null;
   return { ...delay, ms: now - delay.next };
 }
 
