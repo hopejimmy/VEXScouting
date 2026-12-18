@@ -319,7 +319,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
 
       <nav aria-label="Event sections" className="-mx-4 mb-6 overflow-x-auto border-b border-gray-200 px-4 sm:mx-0 sm:px-0">
         <ul className="flex gap-1">
-          {hubTabs(LIVE_PAGE_ON, { skills: hasSkills, awards: awards.length > 0 }, linkTab).map(t => (
+          {hubTabs(LIVE_PAGE_ON, { skills: hasSkills, awards: awards.length > 0 }, linkTab, status === 'Past').map(t => (
             <li key={t.id}>
               <Link href={tabHref(t.id)} replace scroll={false} aria-current={ready && tab === t.id ? 'page' : undefined}
                 className={`inline-block whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium ${ready && tab === t.id

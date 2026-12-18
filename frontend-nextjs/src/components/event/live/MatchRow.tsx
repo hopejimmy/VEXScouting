@@ -17,6 +17,8 @@ export interface TeamMarks {
   favorites: ReadonlySet<string>;
   /** Where a team's number links (its matches on the My team tab); plain text without it */
   href?: (team: string) => string;
+  /** When a match not started yet should start, while the event runs late (else null: its scheduled time) */
+  estimate?: (m: LiveMatch) => number | null;
 }
 
 /** A team number as a link to that team's matches, or plain text without `marks.href` */
@@ -58,7 +60,10 @@ export function MatchRow({ match, program, marks, onField = false, compact = fal
   compact?: boolean;
 }) {
   const scored = isScored(match);
-  const when = clock(match.started ?? match.scheduled);
+  // Running late: an upcoming match shows its estimated time (~), its scheduled time in the tooltip
+  const est = marks.estimate?.(match) ?? null;
+  const when = est != null ? `~${clock(new Date(est).toISOString())}` : clock(match.started ?? match.scheduled);
+  const tip = [est != null ? `Scheduled ${clock(match.scheduled)}, estimated from the current delay` : '', match.field ?? ''].filter(Boolean).join(' · ');
   const red = match.alliances.find(a => a.color === 'red');
   const blue = match.alliances.find(a => a.color === 'blue');
   const win = winner(match, program);
@@ -69,12 +74,12 @@ export function MatchRow({ match, program, marks, onField = false, compact = fal
     <div className="relative flex items-center gap-2 rounded py-2 text-sm hover:bg-gray-50 sm:gap-3 [&>div]:pointer-events-none" data-match={matchLabel(match)}>
       {marks.matchHref && <Link href={marks.matchHref(matchKey(match))} onNavigate={marks.onOpenMatch} scroll={false} prefetch={false}
         className="absolute inset-0 rounded focus-visible:ring-2" aria-label={`Match details for ${matchLabel(match)}`} />}
-      <div className={`shrink-0 ${compact ? 'w-16' : 'w-16 sm:w-36'}`}>
+      <div className={`shrink-0 ${compact ? 'w-20' : 'w-20 sm:w-36'}`}>
         <div className="flex items-center gap-1 font-semibold text-gray-900">
           {onField && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-green-500" role="img" aria-label="on the field" />}
           {matchLabel(match)}
         </div>
-        <div className="truncate text-xs text-gray-500" title={match.field ?? undefined}>
+        <div className="truncate text-xs text-gray-500" title={tip || undefined}>
           {when}{when && match.field ? ' · ' : ''}{match.field ?? ''}
         </div>
       </div>

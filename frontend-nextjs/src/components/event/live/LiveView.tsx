@@ -15,7 +15,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
-  ROUND, byOrder, clock, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
+  ROUND, behind, byOrder, clock, estimatedStart, lateBy, scheduleDelay, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
   localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
@@ -137,7 +137,7 @@ export function LiveView({ detail, season, closeDetail, eventId, program, divisi
   );
 }
 
-function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused, awards, awardsHref }: {
+function LiveBody({ result, program, marks: baseMarks, myTeams, refetch, fetching, refused, awards, awardsHref }: {
   result: LiveResult;
   program: Program;
   marks: TeamMarks;
@@ -155,6 +155,12 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused,
   const moves = useRankMoves(`${data.eventId}:${data.divisionId}`, data);
   const rows = useMemo(() => standings(data.rankings, data.matches, moves), [data, moves]);
   const progress = qualProgress(data.matches);
+  // Running late: upcoming rows show estimated times (scheduled + the current delay)
+  // (a stalled field makes it later as time goes by: behind)
+  const schedDelay = useMemo(() => scheduleDelay(data.matches), [data.matches]);
+  const delay = useMemo(() => behind(schedDelay, now), [schedDelay, now]);
+  const marks = useMemo<TeamMarks>(() => (delay ? { ...baseMarks, estimate: (m: LiveMatch) => estimatedStart(m, delay) } : baseMarks), [baseMarks, delay]);
+  const nextAt = progress.next ? estimatedStart(progress.next, delay) : null;
   const onEventDay = data.tier === 'hot' || data.tier === 'warm';
   const quiet = onEventDay ? quietFor(data.matches, now) : null;
   const finished = data.tier === 'done';
@@ -181,7 +187,13 @@ function LiveBody({ result, program, marks, myTeams, refetch, fetching, refused,
                 <span className="text-gray-600">
                   {' · next '}<b>{matchLabel(progress.next)}</b>
                   {progress.next.field ? ` on ${progress.next.field}` : ''}
-                  {progress.next.scheduled ? ` at ${clock(progress.next.scheduled)}` : ''}
+                  {nextAt != null ? ` at ~${clock(new Date(nextAt).toISOString())}` : progress.next.scheduled ? ` at ${clock(progress.next.scheduled)}` : ''}
+                  {nextAt != null && delay && (
+                    <span className="text-amber-700" data-testid="live-late"
+                      title={`Scheduled ${clock(progress.next.scheduled)}. Times marked ~ are the schedule plus the current delay.`}>
+                      {` · running ~${lateBy(delay.ms)} late`}
+                    </span>
+                  )}
                 </span>
               )}
             </>

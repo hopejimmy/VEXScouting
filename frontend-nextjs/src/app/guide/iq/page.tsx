@@ -95,7 +95,7 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            Every event has one page with tabs. Before the event it opens on <b>Teams</b>, who is coming; from its first day on <b>Live</b>.
+            Every event has one page with tabs. Before the event it opens on <b>Teams</b>, who is coming; from its first day on <b>Live</b>, which is named <b>Results</b> once the event is over.
           </p>
           <ul className="list-disc space-y-1 pl-6">
             <li><b>Live</b>: the matches as they are played and the standings (next step), then the finals.</li>
@@ -124,7 +124,7 @@ const guide: Guide = {
           <p>
             During the event <b>Live</b> shows the matches on the field, up next and just played, the next matches of the teams you follow,
             the whole schedule in time blocks and the <b>standings</b> with average scores and rank changes. It updates on its own about every minute
-            while matches are played; times are in your time zone.
+            while matches are played; times are in your time zone. When the event runs late, it says by how much, and the times of matches still to play are estimates marked ~.
           </p>
           <p>
             Tap a match to see both partners and their shared teamwork score. The match has its own link, so you can share it.
