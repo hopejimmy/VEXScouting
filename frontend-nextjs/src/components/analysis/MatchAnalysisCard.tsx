@@ -2,6 +2,7 @@ import React from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { PerformanceData } from '@/hooks/useTeamPerformance';
+import { predictMatch } from '@/lib/prediction';
 
 interface MatchAnalysisCardProps {
     redAlliance: string[];
@@ -16,60 +17,15 @@ interface MatchAnalysisCardProps {
  * don't appear in the redAlliance/blueAlliance arrays this component
  * receives, so they don't influence the averages or the win probability.
  *
- * The win-probability formula `red.strength / (red.strength + blue.strength)`
- * is naive (treats Strength as ratio-scale) but unchanged in this work.
- * A logistic mapping of strength differential would be more honest but
- * needs calibration data — out of scope here.
+ * The averages and win probability come from `predictMatch` in
+ * lib/prediction.ts: a team without performance data counts as zero in each
+ * average (it is not left out), as the warning below says.
  */
 export function MatchAnalysisCard({ redAlliance, blueAlliance, performanceMap }: MatchAnalysisCardProps) {
-    // Teams without performance data (no team_event_stats rows in the
-    // current season) count as zero. Skipping them — the previous behavior
-    // — silently averaged over a smaller denominator and could flip the
-    // prediction direction when a missing-data team was on the same
-    // alliance as one with data. Treating no-data as zero is harsh but
-    // honest: missing data correlates strongly with low-activity teams,
-    // and a self-correcting once they get processed.
-    const missingCount = (teams: string[]) =>
-        teams.filter(t => !performanceMap[t]).length;
-
-    const getStats = (teams: string[]) => {
-        let totalStrength = 0;
-        let totalCcwm = 0;
-        let totalSkills = 0;
-        let count = 0;
-
-        teams.forEach(t => {
-            const data = performanceMap[t];
-            if (data) {
-                totalStrength += data.strength;
-                totalCcwm += parseFloat(data.ccwm ?? '0');
-                totalSkills += data.skills;
-                count++;
-            }
-        });
-
-        return {
-            strength: count > 0 ? Math.round(totalStrength / count) : 0,
-            ccwm: count > 0 ? (totalCcwm / count).toFixed(1) : '0.0',
-            skills: count > 0 ? Math.round(totalSkills / count) : 0
-        };
-    };
-
-    const redMissing = missingCount(redAlliance);
-    const blueMissing = missingCount(blueAlliance);
-
-    const redStats = getStats(redAlliance);
-    const blueStats = getStats(blueAlliance);
-
-    const totalStrength = redStats.strength + blueStats.strength;
-    const redWinProb = totalStrength > 0 ? (redStats.strength / totalStrength) * 100 : 50;
-    const blueWinProb = 100 - redWinProb;
-
-    let prediction = 'Toss Up';
-    if (redWinProb > 60) prediction = 'Red Favored';
-    if (redWinProb > 75) prediction = 'Red Dominant';
-    if (blueWinProb > 60) prediction = 'Blue Favored';
-    if (blueWinProb > 75) prediction = 'Blue Dominant';
+    const { red: redStats, blue: blueStats, redWinProb, blueWinProb, label: prediction } =
+        predictMatch(redAlliance, blueAlliance, performanceMap);
+    const redMissing = redStats.missing;
+    const blueMissing = blueStats.missing;
 
     return (
         <Card className="mt-2 border-dashed border-gray-200 bg-gray-50/50">
@@ -115,7 +71,7 @@ export function MatchAnalysisCard({ redAlliance, blueAlliance, performanceMap }:
                         ⚠ {redMissing > 0 && `${redMissing} red team(s) without data`}
                         {redMissing > 0 && blueMissing > 0 && ' • '}
                         {blueMissing > 0 && `${blueMissing} blue team(s) without data`}
-                        {' '}— counted as zero strength.
+                        {' '}— counted as zero in the averages.
                     </div>
                 )}
             </CardContent>

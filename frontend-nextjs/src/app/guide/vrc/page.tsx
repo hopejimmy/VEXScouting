@@ -115,7 +115,8 @@ const guide: Guide = {
           <p>
             Press <b>Predict Matches</b> to add analysis to every match. Each team gets a tier badge and a strength score (<b>S:</b>), and each match gets a
             prediction bar: the chance each alliance wins, based on the average strength of its teams. Labels read <b>Toss Up</b> (closer than 60–40),
-            <b> Favored</b> (over 60%) or <b>Dominant</b> (over 75%).
+            <b> Favored</b> (over 60%) or <b>Dominant</b> (over 75%). A team with no data yet this season counts as zero strength, which lowers its
+            alliance&apos;s average; the card notes when that happens.
           </p>
           <p>
             Use it to see which upcoming matches are must-wins, which partners need support, and which opponents to study.
