@@ -15,7 +15,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
-  ROUND, byOrder, clock, estimatedStart, lateBy, scheduleDelay, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
+  ROUND, behind, byOrder, clock, estimatedStart, lateBy, scheduleDelay, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
   localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
@@ -156,7 +156,9 @@ function LiveBody({ result, program, marks: baseMarks, myTeams, refetch, fetchin
   const rows = useMemo(() => standings(data.rankings, data.matches, moves), [data, moves]);
   const progress = qualProgress(data.matches);
   // Running late: upcoming rows show estimated times (scheduled + the current delay)
-  const delay = useMemo(() => scheduleDelay(data.matches), [data.matches]);
+  // (a stalled field makes it later as time goes by: behind)
+  const schedDelay = useMemo(() => scheduleDelay(data.matches), [data.matches]);
+  const delay = useMemo(() => behind(schedDelay, now), [schedDelay, now]);
   const marks = useMemo<TeamMarks>(() => (delay ? { ...baseMarks, estimate: (m: LiveMatch) => estimatedStart(m, delay) } : baseMarks), [baseMarks, delay]);
   const nextAt = progress.next ? estimatedStart(progress.next, delay) : null;
   const onEventDay = data.tier === 'hot' || data.tier === 'warm';

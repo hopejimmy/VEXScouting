@@ -216,6 +216,10 @@ export interface Delay {
   ms: number;
   /** The last scheduled time of the session under way: later matches (the next day) aren't shifted */
   until: number;
+  /** Matches passed over (see skipped): never played, so no estimate */
+  passed: ReadonlySet<number>;
+  /** Scheduled time of the next match due in the session (null when none is left) */
+  next: number | null;
 }
 
 /**
@@ -239,13 +243,25 @@ export function scheduleDelay(matches: readonly LiveMatch[]): Delay | null {
     if (t - until > SESSION_GAP) break;
     until = t;
   }
-  return { ms, until };
+  const passed = skipped(matches);
+  const due = real.filter(m => !m.started && !isScored(m) && !passed.has(m.id)).map(m => time(m.scheduled)!)
+    .filter(t => t <= until).sort((a, b) => a - b);
+  return { ms, until, passed, next: due[0] ?? null };
+}
+
+/**
+ * The delay as of now: when the next match is overdue even with the delay (the
+ * field stalled), the event is at least that late, so estimates never fall in the past.
+ */
+export function behind(delay: Delay | null, now: number): Delay | null {
+  if (!delay || delay.next == null || now - delay.next <= delay.ms) return delay;
+  return { ...delay, ms: now - delay.next };
 }
 
 /** When a match not started yet should start given the delay (its session only), else null. */
 export function estimatedStart(m: LiveMatch, delay: Delay | null): number | null {
   const s = time(m.scheduled);
-  if (!delay || s == null || m.started || isScored(m) || isPractice(m) || s > delay.until) return null;
+  if (!delay || s == null || m.started || isScored(m) || isPractice(m) || s > delay.until || delay.passed.has(m.id)) return null;
   return s + delay.ms;
 }
 

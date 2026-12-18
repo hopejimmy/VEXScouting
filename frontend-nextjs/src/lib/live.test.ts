@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   ROUND, playingTeams, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
   timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, defaultSegment, winner, localDay,
-  scheduleDelay, estimatedStart, lateBy,
+  scheduleDelay, estimatedStart, lateBy, behind,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
 
@@ -263,6 +263,30 @@ test('scheduleDelay: only the session under way (next day keeps its schedule, th
   const done = ms.slice(0, 4).map(x => ({ ...x, started: x.started ?? x.scheduled, alliances: x.alliances.map(a => ({ ...a, score: 5 })) }));
   const next = [...done, m(Q, 5, { at: day, started: day + 1, red: 5 }), m(Q, 6, { at: day + 2 })];
   assert.equal(scheduleDelay(next), null);
+});
+
+test('scheduleDelay: a passed-over match gets no estimate (it will not be played)', () => {
+  // Q1 a no-show; Q2-Q4 played 40 min late; Q5 still to come
+  const ms = [m(Q, 1, { at: 0 }), m(Q, 2, { at: 2, started: 42, red: 5 }), m(Q, 3, { at: 4, started: 44, red: 5 }),
+    m(Q, 4, { at: 6, started: 46, red: 5 }), m(Q, 5, { at: 8 })];
+  const d = scheduleDelay(ms)!;
+  assert.equal(estimatedStart(ms[0], d), null, 'Q1 passed over: scheduled time');
+  assert.equal(estimatedStart(ms[4], d), T0 + 48 * MIN, 'Q5 at 8 + 40');
+  assert.equal(d.next, T0 + 8 * MIN, 'next due: Q5, not the passed-over Q1');
+});
+
+test('behind: a stalled field makes the event later as time goes by (estimates never in the past)', () => {
+  const ms = [m(Q, 1, { at: 0, started: 40, red: 5 }), m(Q, 2, { at: 2, started: 42, red: 5 }), m(Q, 3, { at: 4 }), m(Q, 4, { at: 6 })];
+  const d = scheduleDelay(ms)!;
+  assert.equal(behind(d, T0 + 30 * MIN), d, 'Q3 not overdue yet (due ~44): same delay');
+  const stalled = behind(d, T0 + 90 * MIN)!;
+  assert.equal(stalled.ms, 86 * MIN, 'at 90, Q3 (scheduled 4) is 86 min late at least');
+  assert.equal(estimatedStart(ms[2], stalled), T0 + 90 * MIN, 'Q3: now');
+  assert.equal(estimatedStart(ms[3], stalled), T0 + 92 * MIN, 'Q4: 2 min after');
+  assert.equal(behind(null, T0), null);
+  const allDone = scheduleDelay([m(Q, 1, { at: 0, started: 40, red: 5 }), m(Q, 2, { at: 2, started: 42 })])!;
+  assert.equal(allDone.next, null);
+  assert.equal(behind(allDone, T0 + 300 * MIN), allDone, 'nothing left to wait for');
 });
 
 test('lateBy: minutes, then hours', () => {
