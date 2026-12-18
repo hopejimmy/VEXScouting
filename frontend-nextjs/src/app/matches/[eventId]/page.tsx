@@ -6,9 +6,9 @@
 // event), Skills (the event's skills ranking) and Awards (both once the event
 // has them), Teams (the event's teams ranked), My team (the team's matches)
 // and Scouting.
-// URL: /matches/[eventId]?tab=&team=&division=&returnUrl= (see lib/eventHub.ts).
+// URL: /matches/[eventId]?tab=&team=&division=&match=&returnUrl= (see lib/eventHub.ts).
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, CalendarDays, ChevronDown, Loader2, MapPin, UserCheck, UserPlus, Users } from 'lucide-react';
@@ -109,6 +109,8 @@ const badge = 'inline-flex items-center rounded-full border px-2 py-0.5 text-xs 
 
 function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: React.ReactNode }) {
   const router = useRouter();
+  // A direct link has no known previous page. Only pop history for a row opened here.
+  const openedMatch = useRef(false);
   const eventId = String(ev.id);
   const program = ev.matchType;
   const season = ev.season?.id != null ? String(ev.season.id) : undefined;
@@ -192,7 +194,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   const status = !today || !start ? null : today > end ? 'Past' : today >= start ? (start === end ? 'Today' : 'On now') : null;
 
   return (
-    <HubNotes key={eventId} meta={{ eventId, matchType: program, eventName: ev.name, season, start: ev.start }} teamRow={teamRow}>
+    <>
       {back}
       <div className="mb-4">
         <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">{ev.name}</h1>
@@ -294,56 +296,62 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
         </ul>
       </nav>
 
-      {!ready ? <ContentSkeleton /> : tab === 'live' ? (
-        <LiveView
-          key={eventId}
-          eventId={eventId}
-          program={program}
-          division={liveDivision}
-          divisionPending={liveDivisionPending}
-          marks={{ ...marks, matchHref: match => href({ tab: 'live', match, division: liveDivision?.id, team: params.team }) }}
-          detail={params.match}
-          season={season}
-          closeDetail={() => router.replace(tabHref('live'), { scroll: false })}
-          myTeams={liveTeams}
-          awards={awards}
-          awardsHref={tabHref('awards')}
-        />
-      ) : tab === 'skills' ? (
-        <EventSkillsView q={skillsQ} marks={marks} teamHref={teamHref} />
-      ) : tab === 'awards' ? (
-        <EventAwardsView q={awardsQ} marks={marks} teamHref={teamHref} />
-      ) : tab === 'teams' ? (
-        (
-          <EventRankingsView
+      <HubNotes key={`${eventId}:${tab}`} meta={{ eventId, matchType: program, eventName: ev.name, season, start: ev.start }} teamRow={teamRow}>
+        {!ready ? <ContentSkeleton /> : tab === 'live' ? (
+          <LiveView
+            key={eventId}
             eventId={eventId}
-            matchType={program}
+            program={program}
+            division={liveDivision}
+            divisionPending={liveDivisionPending}
+            marks={{ ...marks, onOpenMatch: () => { openedMatch.current = true; },
+              matchHref: match => href({ tab: 'live', match, division: liveDivision?.id, team: params.team }) }}
+            detail={params.match}
             season={season}
-            divisionId={multi && division ? String(division.id) : undefined}
-            divisionName={multi ? division?.name ?? null : null}
-            eventName={ev.name}
-            highlightTeam={viewed ?? undefined}
-            showTitle={false}
-            scoutHref={tabHref('scouting')}
-            teamHref={teamHref}
+            closeDetail={() => {
+              if (openedMatch.current) router.back();
+              else router.replace(tabHref('live'), { scroll: false });
+            }}
+            myTeams={liveTeams}
+            awards={awards}
+            awardsHref={tabHref('awards')}
           />
-        )
-      ) : tab === 'team' ? (
-        <MyTeamTab
-          ev={ev} viewed={viewed} programTeam={programTeam} attending={attending}
-          division={multi ? teamDiv.division : divisions[0] ?? null} divisionPending={multi && teamDiv.pending}
-          season={season} onChoose={() => setSwitcherOpen(true)} awards={viewedAwards}
-          teamsHref={href({ tab: 'teams', team: params.team, division: ALL_DIVISIONS })}
-          rankingsHref={tabHref('teams')} teamHref={teamHref}
-        />
-      ) : (
-        <ScoutEventView followed={followed?.number} eventId={eventId} matchType={program} season={season} eventName={ev.name}
-          showTitle={false} rankingsHref={tabHref('teams')} teamHref={teamHref} />
-      )}
+        ) : tab === 'skills' ? (
+          <EventSkillsView q={skillsQ} marks={marks} teamHref={teamHref} />
+        ) : tab === 'awards' ? (
+          <EventAwardsView q={awardsQ} marks={marks} teamHref={teamHref} />
+        ) : tab === 'teams' ? (
+          (
+            <EventRankingsView
+              eventId={eventId}
+              matchType={program}
+              season={season}
+              divisionId={multi && division ? String(division.id) : undefined}
+              divisionName={multi ? division?.name ?? null : null}
+              eventName={ev.name}
+              highlightTeam={viewed ?? undefined}
+              showTitle={false}
+              scoutHref={tabHref('scouting')}
+              teamHref={teamHref}
+            />
+          )
+        ) : tab === 'team' ? (
+          <MyTeamTab
+            ev={ev} viewed={viewed} programTeam={programTeam} attending={attending}
+            division={multi ? teamDiv.division : divisions[0] ?? null} divisionPending={multi && teamDiv.pending}
+            season={season} onChoose={() => setSwitcherOpen(true)} awards={viewedAwards}
+            teamsHref={href({ tab: 'teams', team: params.team, division: ALL_DIVISIONS })}
+            rankingsHref={tabHref('teams')} teamHref={teamHref}
+          />
+        ) : (
+          <ScoutEventView followed={followed?.number} eventId={eventId} matchType={program} season={season} eventName={ev.name}
+            showTitle={false} rankingsHref={tabHref('teams')} teamHref={teamHref} />
+        )}
+      </HubNotes>
 
       <TeamSwitcher open={switcherOpen} onOpenChange={setSwitcherOpen} teams={teams} teamsError={teamsQ.isError}
         followed={followed} mine={mine} onPick={onPick} />
-    </HubNotes>
+    </>
   );
 }
 

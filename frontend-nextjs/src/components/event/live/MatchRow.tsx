@@ -9,6 +9,7 @@ import { Star } from 'lucide-react';
 import { clock, isScored, matchKey, matchLabel, winner, type LiveAlliance, type LiveMatch, type Program } from '@/lib/live';
 
 export interface TeamMarks {
+  onOpenMatch?: () => void;
   matchHref?: (key: string) => string;
   /** The followed (or viewed) team, upper-cased */
   followed: string | null;
@@ -66,7 +67,7 @@ export function MatchRow({ match, program, marks, onField = false, compact = fal
 
   return (
     <div className="relative flex items-center gap-2 rounded py-2 text-sm hover:bg-gray-50 sm:gap-3 [&>div]:pointer-events-none" data-match={matchLabel(match)}>
-      {marks.matchHref && <Link href={marks.matchHref(matchKey(match))} scroll={false} prefetch={false}
+      {marks.matchHref && <Link href={marks.matchHref(matchKey(match))} onNavigate={marks.onOpenMatch} scroll={false} prefetch={false}
         className="absolute inset-0 rounded focus-visible:ring-2" aria-label={`Match details for ${matchLabel(match)}`} />}
       <div className={`shrink-0 ${compact ? 'w-16' : 'w-16 sm:w-36'}`}>
         <div className="flex items-center gap-1 font-semibold text-gray-900">
