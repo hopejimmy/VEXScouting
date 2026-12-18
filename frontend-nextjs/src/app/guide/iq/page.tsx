@@ -3,7 +3,7 @@ import { GuideArticle, type Guide } from '@/components/guide/GuideArticle';
 
 export const metadata: Metadata = {
   title: 'VEX IQ User Guide · VEX Scouting',
-  description: 'A five-minute tour of VEX Scouting for VEX IQ teams: teamwork partner insights, event scouting, partner notes, skills rankings and team comparison.',
+  description: 'A five-minute tour of VEX Scouting for VEX IQ teams: teamwork partner insights, live event pages, event scouting, partner notes, skills rankings and team comparison.',
 };
 
 const img = (name: string, width: number, height: number, alt: string, extra: Partial<{ caption: string; maxWidth: number }> = {}) =>
@@ -63,7 +63,7 @@ const guide: Guide = {
         img('team', 1920, 525, 'Team 95014X page header with rank, favorite and compare buttons, and skills scores'),
         img('team-events', 1920, 900, 'Season events for team 95014X with dates, locations and awards'),
       ],
-      tip: <>Click an event to open its page on this team: its matches once the event has started, the teams registered for it before (step 5).</>,
+      tip: <>Click an event to open its event page (step 4) on this team: its matches once the event has started, the teams registered for it before (step 8).</>,
     },
     {
       id: 'matches',
@@ -76,32 +76,88 @@ const guide: Guide = {
             or search by event name, SKU, city or venue. Filter by program and by area (a country, then a state or province); the area you pick is remembered.
           </p>
           <p>
-            <b>Near me</b> lists only events within the distance you pick (250 km to start), nearest first, and shows how far away each one is. A name search still finds an event wherever it is. Leagues show only on their session days.
+            <b>Near me</b> lists only events within the distance you pick (250 km to start), nearest first, and shows how far away each one is.
+            A name search still finds an event wherever it is. Leagues show only on their session days.
+          </p>
+          <p>
             If you follow a team or have favorites, <b>My teams&apos; events</b> at the top lists where they compete in the next two weeks,
-            and <b>Only events with my teams</b> narrows the list to them.
-          </p>
-          <p>
-            Click an event to open its page. From the event&apos;s first day it opens on <b>Live</b>: the matches on the field, up next and
-            just played, your teams&apos; next matches, the whole schedule and the standings with average scores and rank changes. It updates on its own about
-            every minute while matches are played (times are in your time zone). Once the finals start, <b>Finals</b> shows each pair&apos;s
-            score and place as they play, and the pairs still to come; when the last pair has played, the champions and how the team you follow did
-            appear at the top. <b>Teams</b> ranks every registered team,
-            Tap a Live match row to see the teamwork score and partners.
-            Tap <b>+ Note</b> or your rating in Live standings or Teams to edit scouting notes. The team you follow appears first in Scouting.
-            <b> My team</b> shows your team&apos;s matches and <b>Scouting</b> holds your notes. Press <b>Following</b> (or <b>Follow a team</b>) at the top to pick the team you follow at this event (your favorites there
-            are listed first, or search all its teams); at big events the page opens on that team&apos;s division. A team&apos;s chip in the list
-            opens the event page on that team. Tap any team number on these tabs to see that team&apos;s matches on <b>My team</b>, where
-            <b> Follow</b> makes it the team you follow here; <b>Back</b> returns to the tab you came from.
-          </p>
-          <p>
-            <b>Skills</b> appears once teams start their skills runs: the event&apos;s own skills ranking with each team&apos;s total, best driver
-            and best autonomous score and how many attempts it used, refreshed about every 5 minutes during the event; switch between Elementary and Middle School when both compete. <b>Awards</b> appears
-            once the awards are published: each award with its winners and what it qualifies for (such as the World Championship). The awards of
-            the team you follow show next to <b>Following</b> at the top and on <b>My team</b>, and Live shows <b>Awards are in</b>, then the
-            Excellence Award next to the champions.
+            and <b>Only events with my teams</b> narrows the list to them. A team&apos;s chip on an event opens the event page on that team.
           </p>
         </>
       ),
+      images: [
+        img('events-list', 1920, 1725, 'The Matches page on Today with VEX IQ picked: My teams’ events with the followed team’s and a favorite’s chips, then the search box, date buttons, program and area filters and the list of events'),
+      ],
+    },
+    {
+      id: 'event',
+      title: 'The event page',
+      body: (
+        <>
+          <p>
+            Every event has one page with tabs. Before the event it opens on <b>Teams</b>, who is coming; from its first day on <b>Live</b>.
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li><b>Live</b>: the matches as they are played and the standings (next step), then the finals.</li>
+            <li><b>Skills</b> and <b>Awards</b> appear once the event has them (step 6).</li>
+            <li><b>Teams</b> ranks every registered team by world skills (step 8).</li>
+            <li><b>My team</b> shows the matches of the team you follow, each with its partner (step 7).</li>
+            <li><b>Scouting</b> holds your partner notes for this event (step 9).</li>
+          </ul>
+          <p>
+            <b>Following</b> (or <b>Follow a team</b>) at the top picks the team you follow at this event: your favorites there are listed first,
+            or search all its teams. Its awards show next to it, and at big events the page opens on its division (switch with <b>Division</b>).
+            Tap any team number on the tabs to see that team&apos;s matches on <b>My team</b>, where <b>Follow</b> makes it the team you follow here;
+            <b> Back</b> returns to the tab you came from.
+          </p>
+        </>
+      ),
+      images: [
+        img('event-live', 1920, 1500, 'An event page during qualifications: Following 2285D, the tabs, progress with the next match, up next, after that, just played, the team’s next match, the schedule and the standings'),
+      ],
+    },
+    {
+      id: 'live',
+      title: 'Live: follow the matches',
+      body: (
+        <>
+          <p>
+            During the event <b>Live</b> shows the matches on the field, up next and just played, the next matches of the teams you follow,
+            the whole schedule in time blocks and the <b>standings</b> with average scores and rank changes. It updates on its own about every minute
+            while matches are played; times are in your time zone.
+          </p>
+          <p>
+            Tap a match to see both partners and their shared teamwork score. The match has its own link, so you can share it.
+            In the standings, tap <b>+ Note</b> or your stars to note how a team plays with a partner.
+          </p>
+        </>
+      ),
+      images: [
+        img('match-detail', 768, 336, 'Details of a played teamwork match: the two partners and their shared score of 240 points', { maxWidth: 420 }),
+      ],
+      tip: <>The team you follow is highlighted on every tab, and its next matches are listed near the top of Live.</>,
+    },
+    {
+      id: 'results',
+      title: 'Finals, skills and awards',
+      body: (
+        <>
+          <p>
+            Once the finals start, Live switches to <b>Finals</b>: each pair&apos;s score and place as they play, from the lowest qualification ranks up,
+            and the pairs still to come. When the last pair has played, the champions and how the team you follow did appear at the top.
+          </p>
+          <p>
+            <b>Skills</b> appears once teams start their skills runs: the event&apos;s own skills ranking with each team&apos;s total, best driver
+            and best autonomous score and how many attempts it used, refreshed about every 5 minutes during the event; switch between Elementary
+            and Middle School when both compete. <b>Awards</b> appears once the awards are published: each award with its winners and what it
+            qualifies for, such as the World Championship. Live then shows <b>Awards are in</b>, and the Excellence Award next to the champions.
+          </p>
+        </>
+      ),
+      images: [
+        img('finals', 1920, 1160, 'A finished event: champions 48495D and 2996E with 228 points, the Excellence Award, how the followed team 48495D did, and the finals board with each pair’s place, qualification ranks and score'),
+        img('skills', 1920, 1650, 'The Skills tab: the event’s skills ranking of 50 teams with each team’s total, best driver and autonomous score and attempts; the followed team 48495D highlighted'),
+      ],
     },
     {
       id: 'teamwork',
@@ -110,19 +166,19 @@ const guide: Guide = {
       body: (
         <>
           <p>
-            In VEX IQ teamwork matches the two teams work together and share one score. So the event page shows each match as
+            In VEX IQ teamwork matches the two teams work together and share one score. So <b>My team</b> on the event page shows each match as
             <b> You + Partner</b>: your team in blue, your partner in yellow, each with their <b>world rank</b> in their grade and their
             <b> best driver skill</b> this season, plus the match score once it&apos;s played.
           </p>
           <p>
             Before you queue, check who your next partners are and how experienced they are. A strong partner means you can
             plan an ambitious route; a newer team may need a simpler plan and clear instructions. During an event, press
-            <b> Refresh</b> for the latest scores.
+            <b> Refresh</b> for the latest scores (<b>Live</b> updates by itself).
           </p>
         </>
       ),
       images: [
-        img('matches', 1920, 1230, 'Match list for team 95014X: each teamwork match shows You and Partner with world rank, best driver skill and the match score',
+        img('matches', 1920, 1350, 'My team tab for team 95014X at its event: each match shows You and Partner with world rank, best driver skill and the match score',
           { caption: 'Practice, teamwork and finals matches, each with your partner’s level.' }),
       ],
       tip: <>The <b>Teams</b> tab on the event page ranks every team at the event by skills.</>,
@@ -147,7 +203,7 @@ const guide: Guide = {
         </>
       ),
       images: [
-        img('event-rankings', 1920, 1575, 'Event rankings for Ignite the Northwest: 57 teams, 93% coverage, 95014X ranked first',
+        img('event-rankings', 1920, 1725, 'Teams tab for Ignite the Northwest: 58 teams, 93% coverage, 95014X ranked first',
           { caption: 'The team list shows when it was last updated; new registrations appear automatically.' }),
       ],
     },
@@ -173,7 +229,7 @@ const guide: Guide = {
         </>
       ),
       images: [
-        img('scouting', 1920, 1350, 'Partner notes for a VEX IQ event: teams with star ratings and strength tags'),
+        img('scouting', 1920, 1500, 'Scouting tab for a VEX IQ event: partner notes with star ratings and strength tags'),
       ],
       tip: <>Write a line right after each teamwork match while it&apos;s fresh: what went well together, and what to change next time.</>,
     },
@@ -193,11 +249,11 @@ const guide: Guide = {
       title: 'Use it at the venue',
       body: (
         <p>
-          Every page works on a phone. Open your team&apos;s event page in the pits, press Refresh between matches,
-          and check your next partner before you queue.
+          Every page works on a phone. Keep the event&apos;s <b>Live</b> tab open in the pits: it updates by itself and lists the next matches
+          of the team you follow, so you can check your next partner before you queue.
         </p>
       ),
-      images: [img('phone', 780, 1688, 'Teamwork match cards on a phone', { maxWidth: 360 })],
+      images: [img('phone', 780, 1688, 'The Live tab on a phone: progress with the next match, up next, after that, just played and the followed team’s next matches', { maxWidth: 360 })],
       tip: <>Add the site to your phone&apos;s home screen (Share → Add to Home Screen) to open it like an app.</>,
     },
   ],

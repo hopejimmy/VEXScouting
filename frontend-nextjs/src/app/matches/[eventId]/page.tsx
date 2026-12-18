@@ -7,6 +7,42 @@
 // has them), Teams (the event's teams ranked), My team (the team's matches)
 // and Scouting.
 // URL: /matches/[eventId]?tab=&team=&division=&match=&returnUrl= (see lib/eventHub.ts).
+//
+// ---- The Matches module: where things are ----
+// Pages
+//   app/matches/page.tsx            the Matches menu: event search (today, weekend, dates, near me, name)
+//                                   and my teams' events; rows: components/matches/EventRow, AreaPicker
+//   app/matches/[eventId]/page.tsx  this page, the event hub
+//   app/scout/[eventId], app/event-rankings/[eventId], app/team/[teamNumber]/event/[eventId]
+//                                   old URLs: server redirects into the hub (legacyHubHref)
+// Tabs (components/event/)
+//   live/LiveView                   Live: progress, on the field / up next / just played, my teams'
+//                                   matches, schedule (MatchRow), Standings, final rounds (Bracket for
+//                                   VRC, IqFinals for VEX IQ), ResultSummary, MatchDetail (?match=,
+//                                   prediction via analysis/MatchAnalysisCard + lib/prediction)
+//   extras/EventSkillsView, EventAwardsView   Skills and Awards, shown once the event has them
+//   EventRankingsView, TeamEventView, ScoutEventView   Teams, My team and Scouting;
+//                                   hub/TeamSwitcher = Following; scouting/HubNotes = the note
+//                                   editor opened from Live and Teams
+// State and rules (pure, unit tested with `npm test`)
+//   lib/eventHub.ts    URL params, default tab, who is followed here      lib/myTeam.ts   followed team storage
+//   lib/matches.ts     event search dates and filters                     lib/live.ts     Live derivations
+//   lib/bracket.ts, lib/iqFinals.ts   final rounds                        lib/eventExtras.ts   skills / awards
+//   lib/prediction.ts  match prediction                                   lib/scouting.ts notes storage
+// Data (react-query hooks; all from the backend, never from RobotEvents directly)
+//   hooks/useEventSearch    GET /api/events                (backend services/eventSearch.js)
+//   hooks/useEventDetails   GET /api/events/:id            (header, divisions)
+//                           useTeamDivision: GET /api/events/:id/teams/:n/division   (a team's division)
+//   hooks/useLiveDivision   GET /api/events/:id/live?division=   polls each time the server's copy
+//                           expires, with the ETag (304 when unchanged); never in a hidden tab,
+//                           and no more once the event is finished
+//                           (backend services/live.js: one copy per watched division, VEX call budget)
+//   hooks/useEventExtras    GET /api/events/:id/skills, /awards   (backend services/eventExtras.js)
+//   hooks/useEventRankings  GET /api/events/:id/rankings   (Teams)
+//   hooks/useTeamMatches    GET /api/teams/:n/events/:id/divisions/:div/matches   (My team)
+//   hooks/useTeamPerformance  GET /api/analysis/performance   (strength, tiers, predictions)
+// Kill switches: LIVE_API=off (backend), NEXT_PUBLIC_LIVE_PAGE=off (Live tab hidden).
+// User guide: app/guide/{vrc,iq}/page.tsx; its screenshots: scripts/guide-screenshots.mjs.
 
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
