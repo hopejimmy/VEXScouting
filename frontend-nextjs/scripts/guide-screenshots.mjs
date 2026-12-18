@@ -5,7 +5,9 @@
 //   - live: an event with qualifications under way (run the script while it is on), a team
 //     playing there, a match to open (round-instance-matchnum: an upcoming VRC match shows a
 //     prediction) and the event's time zone, so times read as they did at the venue.
-//   - finished: a finished event with its final rounds and awards, and a team that did well.
+//   - finished: a finished event with its final rounds and awards, and a team that did well;
+//     pick one with every qualification scored above 0 (a 0-0 match reads as not played).
+//   - phone (optional, else live): the event for the phone shot, best one running on schedule.
 //
 // Playwright is not a project dependency; run it from a scratch folder:
 //   mkdir /tmp/shots && cd /tmp/shots && npm init -y && npm i playwright
@@ -32,7 +34,8 @@ const P = {
   iq: {
     mt: 'VEXIQ', program: 'VEXIQ', label: 'VEX IQ', season: 203, team: '95014X', q: '95014', pastEvent: 65966, futureEvent: 66559,
     live: { event: 64956, division: 1, team: '2285D', match: '2-1-231', tz: 'America/Chicago' },
-    finished: { event: 65927, team: '6333B', tz: 'Asia/Singapore', board: 'live-iq-finals', extras: 'skills' },
+    finished: { event: 64918, team: '48495D', tz: 'Pacific/Auckland', board: 'live-iq-finals', extras: 'skills' },
+    phone: { event: 64433, division: 1, team: '68080C', tz: 'Asia/Shanghai' },
   },
 };
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -260,11 +263,12 @@ for (const [key, p] of Object.entries(P)) {
 
   // Phone at the venue: VRC a match's details with its prediction, VEX IQ the Live tab
   if (want('phone')) {
-    const phone = await context({ phone: true, tz: L.tz, follows: await followSeed(p, L.team, [[L.event, L.team]]) });
+    const Ph = p.phone || L;
+    const phone = await context({ phone: true, tz: Ph.tz, follows: await followSeed(p, Ph.team, [[Ph.event, Ph.team]]) });
     const pp = await phone.newPage();
-    const live = `/matches/${L.event}?tab=live&division=${L.division}`;
+    const live = `/matches/${Ph.event}?tab=live&division=${Ph.division}`;
     if (p.mt === 'VRC') {
-      await pp.goto(`${SITE}${live}&match=${L.match}`, { waitUntil: 'networkidle', timeout: 60000 });
+      await pp.goto(`${SITE}${live}&match=${Ph.match}`, { waitUntil: 'networkidle', timeout: 60000 });
       await pp.getByText('MATCH PREDICTION').waitFor({ timeout: 60000 });
     } else {
       await pp.goto(SITE + live, { waitUntil: 'networkidle', timeout: 60000 });

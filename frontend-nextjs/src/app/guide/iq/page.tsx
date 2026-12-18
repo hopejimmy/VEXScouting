@@ -155,8 +155,8 @@ const guide: Guide = {
         </>
       ),
       images: [
-        img('finals', 1920, 1308, 'A finished event: champions 8119M and 6333B with 149 points, the Excellence Award, and the finals board with each pair’s place, qualification ranks and score'),
-        img('skills', 1920, 1535, 'The Skills tab: the event’s skills ranking with each team’s total, best driver and autonomous score and attempts; the followed team 6333B first'),
+        img('finals', 1920, 1160, 'A finished event: champions 48495D and 2996E with 228 points, the Excellence Award, how the followed team 48495D did, and the finals board with each pair’s place, qualification ranks and score'),
+        img('skills', 1920, 1650, 'The Skills tab: the event’s skills ranking of 50 teams with each team’s total, best driver and autonomous score and attempts; the followed team 48495D highlighted'),
       ],
     },
     {
@@ -253,7 +253,7 @@ const guide: Guide = {
           of the team you follow, so you can check your next partner before you queue.
         </p>
       ),
-      images: [img('phone', 780, 1688, 'The Live tab on a phone: progress, on the field, up next, just played and the followed team’s next match', { maxWidth: 360 })],
+      images: [img('phone', 780, 1688, 'The Live tab on a phone: progress with the next match, up next, after that, just played and the followed team’s next matches', { maxWidth: 360 })],
       tip: <>Add the site to your phone&apos;s home screen (Share → Add to Home Screen) to open it like an app.</>,
     },
   ],
