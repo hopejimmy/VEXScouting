@@ -86,12 +86,15 @@ export function defaultTab(startDate: string, today: string, hasTeam: boolean, l
 /**
  * The hub's tabs: without Live when it is turned off; Skills and Awards only
  * once the event has them (or when they are the tab shown, from a link).
+ * Once the event is over (`over`: the day after its last day) Live is named
+ * Results; its id (and `tab=live` in links) stays.
  */
-export const hubTabs = (liveOn: boolean, has: { skills?: boolean; awards?: boolean } = {}, current: HubTab | null = null) =>
+export const hubTabs = (liveOn: boolean, has: { skills?: boolean; awards?: boolean } = {}, current: HubTab | null = null, over = false) =>
   HUB_TABS.filter(t => (t.id === 'live' ? liveOn
     : t.id === 'skills' ? has.skills || current === 'skills'
     : t.id === 'awards' ? has.awards || current === 'awards'
-    : true));
+    : true))
+    .map(t => (t.id === 'live' && over ? { ...t, label: 'Results' } : t));
 
 /** The event's local date from its start (e.g. "2026-12-18T00:00:00-05:00"). */
 export const localDate = (iso: string | null | undefined) => (iso && isDateKey(iso.slice(0, 10)) ? iso.slice(0, 10) : '');

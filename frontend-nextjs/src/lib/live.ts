@@ -58,6 +58,9 @@ const OVERDUE_WITHIN = 3 * 60 * MIN;   // ... and a match was due in this window
 const MIN_POLL = 10_000;
 const MAX_POLL = 25 * MIN;             // under the server's 30 min: it forgets a division nobody asked for
 const POLL_JITTER = 10_000;
+const LATE_FROM = 5 * MIN;             // an event this late (or later) shows estimated times
+const LATE_MAX = 3 * 60 * MIN;         // later than this is a data problem, not a delay
+const SESSION_GAP = 3 * 60 * MIN;      // a longer gap in the schedule ends a session (overnight)
 
 const time = (s: string | null | undefined): number | null => {
   if (!s) return null;
@@ -206,6 +209,50 @@ export function nowAndNext(matches: readonly LiveMatch[], now: number, count = 3
   const upNext = unscored.filter(m => !m.started && !skip.has(m.id)).slice(0, count);
   const justPlayed = real.filter(isScored).sort((a, b) => playedAt(b) - playedAt(a) || byOrder(b, a)).slice(0, count);
   return { onField, upNext, justPlayed };
+}
+
+export interface Delay {
+  /** How late matches start, in ms (median of the last few) */
+  ms: number;
+  /** The last scheduled time of the session under way: later matches (the next day) aren't shifted */
+  until: number;
+}
+
+/**
+ * How late the event runs: the median of start − schedule over the last 3 started
+ * matches of the session under way (practice left out). null when no match has
+ * started, or the delay is under 5 min (or early, or over 3 h).
+ */
+export function scheduleDelay(matches: readonly LiveMatch[]): Delay | null {
+  const real = matches.filter(m => !isPractice(m) && time(m.scheduled) != null);
+  const started = real.filter(m => time(m.started) != null).sort((a, b) => time(b.started)! - time(a.started)!);
+  if (!started.length) return null;
+  const last = time(started[0].scheduled)!;
+  const lates = started.filter(m => Math.abs(last - time(m.scheduled)!) < SESSION_GAP).slice(0, 3)
+    .map(m => time(m.started)! - time(m.scheduled)!).sort((a, b) => a - b);
+  const ms = lates[Math.floor(lates.length / 2)];
+  if (ms < LATE_FROM || ms > LATE_MAX) return null;
+  // The session runs on from the last started match until a gap of 3 h in the schedule
+  const times = real.map(m => time(m.scheduled)!).filter(t => t >= last).sort((a, b) => a - b);
+  let until = last;
+  for (const t of times) {
+    if (t - until > SESSION_GAP) break;
+    until = t;
+  }
+  return { ms, until };
+}
+
+/** When a match not started yet should start given the delay (its session only), else null. */
+export function estimatedStart(m: LiveMatch, delay: Delay | null): number | null {
+  const s = time(m.scheduled);
+  if (!delay || s == null || m.started || isScored(m) || isPractice(m) || s > delay.until) return null;
+  return s + delay.ms;
+}
+
+/** "35 min" / "1 h 5 min" for a delay. */
+export function lateBy(ms: number): string {
+  const min = Math.round(ms / MIN);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
 }
 
 /** Matches with any of these (upper-cased) teams, in schedule order; practice left out. */

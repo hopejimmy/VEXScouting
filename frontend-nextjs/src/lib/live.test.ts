@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   ROUND, playingTeams, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
   timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, defaultSegment, winner, localDay,
+  scheduleDelay, estimatedStart, lateBy,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
 
@@ -232,4 +233,40 @@ test('prediction rosters exclude sitting teams and tolerate a missing alliance',
   assert.deepEqual(playingTeams(alliances, 'red'), ['1A', '5A']);
   assert.deepEqual(playingTeams(alliances, 'blue'), ['3A', '4A']);
   assert.deepEqual(playingTeams([], 'blue'), []);
+});
+
+test('scheduleDelay: median lateness of the last 3 started matches; none under 5 min', () => {
+  // Bama: every 2 min, the last ones started 35-36 min late
+  const ms = [m(Q, 1, { at: 0, started: 30, red: 5 }), m(Q, 2, { at: 2, started: 37, red: 5 }), m(Q, 3, { at: 4, started: 39, red: 5 }),
+    m(Q, 4, { at: 6, started: 42 }), m(Q, 5, { at: 8 }), m(Q, 6, { at: 10 })];
+  const d = scheduleDelay(ms)!;
+  assert.equal(d.ms, 35 * MIN, 'median of 35, 35, 36');
+  assert.equal(estimatedStart(ms[4], d), T0 + 43 * MIN, 'Q5 at 8 + 35');
+  assert.equal(estimatedStart(ms[3], d), null, 'started: its start time stays');
+  assert.equal(estimatedStart(ms[0], d), null, 'scored');
+  assert.equal(scheduleDelay([m(Q, 1, { at: 0, started: 4, red: 5 }), m(Q, 2, { at: 2 })]), null, '4 min late: shown as scheduled');
+  assert.equal(scheduleDelay([m(Q, 1, { at: 10, started: 2, red: 5 })]), null, 'early');
+  assert.equal(scheduleDelay([m(Q, 1, { at: 0 }), m(Q, 2, { at: 2 })]), null, 'nothing started');
+  assert.equal(scheduleDelay([m(Q, 1, { at: 0, started: 4 * 60, red: 5 })]), null, 'over 3 h: bad data');
+  assert.equal(estimatedStart(ms[4], null), null);
+});
+
+test('scheduleDelay: only the session under way (next day keeps its schedule, the day before is forgotten)', () => {
+  const day = 24 * 60;
+  const ms = [m(Q, 1, { at: 0, started: 40, red: 5 }), m(Q, 2, { at: 2, started: 42, red: 5 }), m(Q, 3, { at: 60 }), m(Q, 4, { at: 120 + 90 }),
+    m(Q, 5, { at: day })];
+  const d = scheduleDelay(ms)!;
+  assert.equal(d.ms, 40 * MIN);
+  assert.ok(estimatedStart(ms[3], d), 'after a 1.5 h lunch gap: same session');
+  assert.equal(estimatedStart(ms[4], d), null, 'next morning: scheduled time');
+  // Next morning, on time: the late matches of the day before don't count
+  const done = ms.slice(0, 4).map(x => ({ ...x, started: x.started ?? x.scheduled, alliances: x.alliances.map(a => ({ ...a, score: 5 })) }));
+  const next = [...done, m(Q, 5, { at: day, started: day + 1, red: 5 }), m(Q, 6, { at: day + 2 })];
+  assert.equal(scheduleDelay(next), null);
+});
+
+test('lateBy: minutes, then hours', () => {
+  assert.equal(lateBy(35 * MIN), '35 min');
+  assert.equal(lateBy(60 * MIN), '1 h');
+  assert.equal(lateBy(65 * MIN + 20_000), '1 h 5 min');
 });

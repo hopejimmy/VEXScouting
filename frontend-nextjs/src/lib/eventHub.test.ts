@@ -152,3 +152,9 @@ test('Live detail links pin the division and preserve the viewed team', () => {
     assert.equal(parseHubParams(new URLSearchParams(query)).match, undefined);
   }
 });
+
+test('hubTabs: Live is named Results once the event is over (same id, so tab=live links still work)', () => {
+  assert.deepEqual(hubTabs(true, {}, null, true).map(t => [t.id, t.label]).slice(0, 2), [['live', 'Results'], ['teams', 'Teams']]);
+  assert.equal(hubTabs(true).find(t => t.id === 'live')!.label, 'Live');
+  assert.deepEqual(hubTabs(false, {}, null, true).map(t => t.id), ['teams', 'team', 'scouting']);
+});
