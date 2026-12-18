@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ROUND, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
+  ROUND, playingTeams, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
   timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, defaultSegment, winner, localDay,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
@@ -225,4 +225,11 @@ test('winner: VRC by score, tie, none before a score or in VEX IQ', () => {
   assert.equal(winner(m(Q, 1, { red: 4, blue: 4 }), 'VRC'), 'tie');
   assert.equal(winner(m(Q, 1), 'VRC'), null);
   assert.equal(winner(m(Q, 1, { red: 50, blue: 50 }), 'VEXIQ'), null);
+});
+
+test('prediction rosters exclude sitting teams and tolerate a missing alliance', () => {
+  const { alliances } = m(Q, 1, { redTeams: ['1a', '2A', '5A'], sitting: ['2A'] });
+  assert.deepEqual(playingTeams(alliances, 'red'), ['1A', '5A']);
+  assert.deepEqual(playingTeams(alliances, 'blue'), ['3A', '4A']);
+  assert.deepEqual(playingTeams([], 'blue'), []);
 });

@@ -21,6 +21,7 @@ export const HUB_TABS: readonly { id: HubTab; label: string }[] = [
 export const ALL_DIVISIONS = 0;
 
 export interface HubParams {
+  match?: string; // Live round-instance-matchnum within the linked division
   tab: HubTab | null;          // null: the default tab
   team: string | null;         // a team to view (a shared link); null: the followed team
   division: number | null;     // null: the viewed team's division (multi-division events); ALL_DIVISIONS: all
@@ -42,9 +43,11 @@ export function safeReturnUrl(raw: string | null | undefined): string | null {
 
 export function parseHubParams(sp: URLSearchParams): HubParams {
   const tab = sp.get('tab');
+  const match = sp.get('match') ?? '';
   const team = (sp.get('team') ?? '').trim().toUpperCase();
   const division = sp.get('division') ?? '';
   return {
+    ...(tab === 'live' && /^\d{1,9}-\d{1,9}-\d{1,9}$/.test(match) ? { match } : {}),
     tab: HUB_TABS.some(t => t.id === tab) ? tab as HubTab : null,
     team: TEAM_NUMBER.test(team) ? team : null,
     division: ID.test(division) ? Number(division) : null,
@@ -56,6 +59,7 @@ export function parseHubParams(sp: URLSearchParams): HubParams {
 export function hubHref(eventId: string | number, p: Partial<HubParams> = {}): string {
   const sp = new URLSearchParams();
   if (p.tab) sp.set('tab', p.tab);
+  if (p.tab === 'live' && p.match) sp.set('match', p.match);
   if (p.team) sp.set('team', p.team.toUpperCase());
   if (p.division != null) sp.set('division', String(p.division));
   const back = safeReturnUrl(p.returnUrl);

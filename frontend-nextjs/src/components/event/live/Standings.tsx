@@ -5,6 +5,7 @@
 // VRC: rank, team, W-L-T, WP / AP / SP, high score, matches left.
 // VEX IQ: rank, team, average, matches played, high score, matches left.
 
+import { HubNoteButton } from '@/components/scouting/HubNotes';
 import { Star } from 'lucide-react';
 import type { Program, StandingRow } from '@/lib/live';
 import { TeamLink, type TeamMarks } from './MatchRow';
@@ -58,6 +59,7 @@ export function Standings({ rows, program, marks }: { rows: StandingRow[]; progr
                     {marks.favorites.has(r.number) && <Star className="h-3 w-3 fill-amber-400 text-amber-400" role="img" aria-label="favorite" />}
                     <TeamLink team={r.number} marks={marks}>{r.team.name}</TeamLink>
                   </span>
+                  <HubNoteButton number={r.number} />
                 </td>
                 {iq ? (
                   <>

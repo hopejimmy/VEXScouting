@@ -6,9 +6,10 @@
 
 import Link from 'next/link';
 import { Star } from 'lucide-react';
-import { clock, isScored, matchLabel, winner, type LiveAlliance, type LiveMatch, type Program } from '@/lib/live';
+import { clock, isScored, matchKey, matchLabel, winner, type LiveAlliance, type LiveMatch, type Program } from '@/lib/live';
 
 export interface TeamMarks {
+  matchHref?: (key: string) => string;
   /** The followed (or viewed) team, upper-cased */
   followed: string | null;
   /** Favorites, upper-cased */
@@ -22,7 +23,7 @@ export function TeamLink({ team, marks, className = '', children }: {
   team: string; marks: TeamMarks; className?: string; children: React.ReactNode;
 }) {
   if (!marks.href) return <span className={className}>{children}</span>;
-  return <Link href={marks.href(team)} className={`hover:underline ${className}`}>{children}</Link>;
+  return <Link href={marks.href(team)} className={`relative pointer-events-auto hover:underline ${className}`}>{children}</Link>;
 }
 
 export function TeamName({ name, sitting, marks }: { name: string; sitting?: boolean; marks: TeamMarks }) {
@@ -64,7 +65,9 @@ export function MatchRow({ match, program, marks, onField = false, compact = fal
   const strong = (c: 'red' | 'blue') => (win === c ? 'font-bold' : '');
 
   return (
-    <div className="flex items-center gap-2 py-2 text-sm sm:gap-3" data-match={matchLabel(match)}>
+    <div className="relative flex items-center gap-2 rounded py-2 text-sm hover:bg-gray-50 sm:gap-3 [&>div]:pointer-events-none" data-match={matchLabel(match)}>
+      {marks.matchHref && <Link href={marks.matchHref(matchKey(match))} scroll={false} prefetch={false}
+        className="absolute inset-0 rounded focus-visible:ring-2" aria-label={`Match details for ${matchLabel(match)}`} />}
       <div className={`shrink-0 ${compact ? 'w-16' : 'w-16 sm:w-36'}`}>
         <div className="flex items-center gap-1 font-semibold text-gray-900">
           {onField && <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-green-500" role="img" aria-label="on the field" />}

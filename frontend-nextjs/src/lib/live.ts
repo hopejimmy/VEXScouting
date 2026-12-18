@@ -367,3 +367,8 @@ export function winner(m: LiveMatch, program: Program): 'red' | 'blue' | 'tie' |
   const blue = m.alliances.find(a => a.color === 'blue')?.score ?? 0;
   return red === blue ? 'tie' : red > blue ? 'red' : 'blue';
 }
+
+/** Only active robots contribute to a prediction, even on three-team alliances. */
+export function playingTeams(alliances: LiveAlliance[], color: LiveAlliance['color']): string[] {
+  return alliances.find(a => a.color === color)?.teams.filter(t => !t.sitting).map(t => t.team.name.toUpperCase()) ?? [];
+}

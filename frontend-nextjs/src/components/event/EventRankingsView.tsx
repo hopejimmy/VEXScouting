@@ -351,7 +351,6 @@ export function EventRankingsView({
             highlightTeam={highlightTeam}
             rankBy={rankBy}
             showStrength={hasStrength}
-            notes={scoutNotes}
             teamHref={teamHref}
           />
         </div>

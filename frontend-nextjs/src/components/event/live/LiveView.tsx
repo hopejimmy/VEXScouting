@@ -15,7 +15,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
-  ROUND, byOrder, clock, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
+  ROUND, byOrder, clock, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
   localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
@@ -26,6 +26,7 @@ import { Eliminations } from './Bracket';
 import { IqFinalsBoard } from './IqFinals';
 import { ResultSummary, summaryShown } from './ResultSummary';
 import { MatchRow, type TeamMarks } from './MatchRow';
+import { MatchDetail } from './MatchDetail';
 import { Standings } from './Standings';
 
 /** A clock for "updated 40 s ago" and the on-field window. */
@@ -71,6 +72,9 @@ function useRankMoves(key: string, data: LiveDivision | undefined): ReadonlyMap<
 }
 
 export interface LiveViewProps {
+  detail?: string;
+  season?: string;
+  closeDetail: () => void;
   eventId: string;
   program: Program;
   division: { id: number; name: string } | null;
@@ -84,7 +88,7 @@ export interface LiveViewProps {
   awardsHref?: string;
 }
 
-export function LiveView({ eventId, program, division, divisionPending = false, marks, myTeams, awards = [], awardsHref }: LiveViewProps) {
+export function LiveView({ detail, season, closeDetail, eventId, program, division, divisionPending = false, marks, myTeams, awards = [], awardsHref }: LiveViewProps) {
   const q = useLiveDivision(eventId, division?.id ?? null);
 
   if (divisionPending) {
@@ -121,9 +125,15 @@ export function LiveView({ eventId, program, division, divisionPending = false, 
       </Card>
     );
   }
+  const { matches, tier } = q.data.data;
+  const match = detail ? matches.find(m => matchKey(m) === detail) : undefined;
   return (
-    <LiveBody key={`${eventId}:${division.id}`} result={q.data} program={program} marks={marks} myTeams={myTeams}
+    <>
+      {detail && <MatchDetail match={match} program={program} marks={marks} season={season} close={closeDetail}
+        upcoming={!!match && tier !== 'done' && !match.started && !isScored(match) && !skipped(matches).has(match.id)} />}
+      <LiveBody key={`${eventId}:${division.id}`} result={q.data} program={program} marks={marks} myTeams={myTeams}
       refetch={() => q.refetch()} fetching={q.isFetching} refused={q.error} awards={awards} awardsHref={awardsHref} />
+    </>
   );
 }
 

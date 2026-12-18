@@ -20,6 +20,7 @@ import { EventRankingsView } from '@/components/event/EventRankingsView';
 import { ScoutEventView } from '@/components/event/ScoutEventView';
 import { TeamEventView } from '@/components/event/TeamEventView';
 import { TeamSwitcher } from '@/components/event/hub/TeamSwitcher';
+import { HubNotes } from '@/components/scouting/HubNotes';
 import { LiveView } from '@/components/event/live/LiveView';
 import { EventSkillsView } from '@/components/event/extras/EventSkillsView';
 import { AwardChips, EventAwardsView, TeamAwardsStrip } from '@/components/event/extras/EventAwardsView';
@@ -191,7 +192,7 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
   const status = !today || !start ? null : today > end ? 'Past' : today >= start ? (start === end ? 'Today' : 'On now') : null;
 
   return (
-    <>
+    <HubNotes key={eventId} meta={{ eventId, matchType: program, eventName: ev.name, season, start: ev.start }} teamRow={teamRow}>
       {back}
       <div className="mb-4">
         <h1 className="text-2xl font-bold text-gray-900 sm:text-3xl">{ev.name}</h1>
@@ -300,7 +301,10 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
           program={program}
           division={liveDivision}
           divisionPending={liveDivisionPending}
-          marks={marks}
+          marks={{ ...marks, matchHref: match => href({ tab: 'live', match, division: liveDivision?.id, team: params.team }) }}
+          detail={params.match}
+          season={season}
+          closeDetail={() => router.replace(tabHref('live'), { scroll: false })}
           myTeams={liveTeams}
           awards={awards}
           awardsHref={tabHref('awards')}
@@ -333,13 +337,13 @@ function Hub({ ev, params, back }: { ev: EventDetails; params: HubParams; back: 
           rankingsHref={tabHref('teams')} teamHref={teamHref}
         />
       ) : (
-        <ScoutEventView eventId={eventId} matchType={program} season={season} eventName={ev.name}
+        <ScoutEventView followed={followed?.number} eventId={eventId} matchType={program} season={season} eventName={ev.name}
           showTitle={false} rankingsHref={tabHref('teams')} teamHref={teamHref} />
       )}
 
       <TeamSwitcher open={switcherOpen} onOpenChange={setSwitcherOpen} teams={teams} teamsError={teamsQ.isError}
         followed={followed} mine={mine} onPick={onPick} />
-    </>
+    </HubNotes>
   );
 }
 
