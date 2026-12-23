@@ -379,3 +379,47 @@ test('queries: world ranks are per grade, so teams are listed grade by grade', {
     ['X1', null, null],
   ]);
 });
+
+test('rankings: one grade, filtered, sorted and paged, with positions that search does not change', { skip }, async () => {
+  await newSchema();
+  const insert = (num, rank, driver, autonomous, country, region, { grade = 'High School', season = 204, name = `Team ${num}` } = {}) => pool.query(
+    `INSERT INTO skills_standings (teamNumber, teamName, matchType, seasonId, grade, rank, score, driverSkills, autonomousSkills, countryRegion, eventRegion)
+     VALUES ($1, $2, 'VRC', $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [num, name, season, grade, rank, driver + autonomous, driver, autonomous, country, region]);
+  await insert('1A', 1, 100, 90, 'China', 'China - East');
+  await insert('2B', 2, 110, 70, 'Canada', 'Ontario');
+  await insert('3C', 3, 100, 60, 'United States', 'Ohio', { name: '100%_Bots' });
+  await insert('4D', 4, 50, 80, 'Canada', 'Quebec');
+  await insert('5E', null, 0, 0, 'Canada', 'Ontario');                                  // unranked
+  await insert('6F', 1, 90, 90, 'Canada', 'Ontario', { grade: 'Middle School' });       // other grade
+  await insert('1A', 9, 10, 10, 'China', 'China - East', { season: 197 });              // other season
+
+  const base = { matchType: 'VRC', seasonId: 204, grade: 'High School' };
+  const get = async (options = {}) => {
+    const { teams, total } = await mod.queries.getRankings(pool, { ...base, ...options });
+    return { teams: teams.map(t => [t.teamNumber, t.position, t.rank]), total };
+  };
+
+  assert.deepEqual(await get(), { teams: [['1A', 1, 1], ['2B', 2, 2], ['3C', 3, 3], ['4D', 4, 4]], total: 4 });
+  // A country list has its own positions; the world rank stays
+  assert.deepEqual(await get({ country: 'Canada' }), { teams: [['2B', 1, 2], ['4D', 2, 4]], total: 2 });
+  assert.deepEqual(await get({ country: 'Canada', region: 'Quebec' }), { teams: [['4D', 1, 4]], total: 1 });
+  // Ties share a position, better world rank first
+  assert.deepEqual((await get({ sort: 'driver' })).teams, [['2B', 1, 2], ['1A', 2, 1], ['3C', 2, 3], ['4D', 4, 4]]);
+  assert.deepEqual((await get({ sort: 'autonomous' })).teams.map(t => t[0]), ['1A', '4D', '2B', '3C']);
+  // Search keeps positions, ignores case, and reads % and _ literally
+  assert.deepEqual(await get({ q: '4d' }), { teams: [['4D', 4, 4]], total: 1 });
+  assert.deepEqual((await get({ q: '%_' })).teams, [['3C', 3, 3]]);
+  // Pages; past the end is empty but the total is still right
+  assert.deepEqual(await get({ page: 2, pageSize: 3 }), { teams: [['4D', 4, 4]], total: 4 });
+  assert.deepEqual(await get({ page: 9 }), { teams: [], total: 4 });
+
+  const places = await mod.queries.getRankingPlaces(pool, base);
+  assert.equal(places.teams, 4);
+  assert.ok(places.lastUpdated instanceof Date);
+  assert.deepEqual(places.countries, [
+    { name: 'Canada', teams: 2, regions: [{ name: 'Ontario', teams: 1 }, { name: 'Quebec', teams: 1 }] },
+    { name: 'China', teams: 1, regions: [{ name: 'China - East', teams: 1 }] },
+    { name: 'United States', teams: 1, regions: [{ name: 'Ohio', teams: 1 }] },
+  ]);
+});

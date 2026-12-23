@@ -20,6 +20,7 @@ import cron from 'node-cron';
 import { startDailyRefresh, startSeasonSync, startGradeBackfill, jobState, SKILLS_PROGRAMS } from './services/skillsRefresh.js';
 import { migrateSkillsToSeasons } from './services/skillsMigration.js';
 import * as skillsQueries from './services/skillsQueries.js';
+import { parseRankingsQuery, RankingsParamError } from './services/rankingsParams.js';
 import { buildEventRankings } from './services/eventRankings.js';
 import { supportedPrograms, FALLBACK_PROGRAMS, SUPPORTED_MATCH_TYPES, SUPPORTED_PROGRAMS } from './services/programs.js';
 import { re, ReError } from './services/reClient.js';
@@ -2199,6 +2200,29 @@ app.get('/api/teams/:teamNumber/events/:eventId/awards', async (req, res) => {
   }
 });
 
+// World skills rankings: one grade of one program in one season, a page at a time.
+// ?matchType=VRC&grade=HS&season=204&country=Canada&region=Ontario&q=1234&sort=overall|driver|autonomous&page=1&pageSize=50
+// Reads only the stored standings, never the VEX API (except for the current season's ID).
+app.get('/api/rankings', async (req, res) => {
+  try {
+    const { season, ...params } = parseRankingsQuery(req.query);
+    const { matchType, grade, page, pageSize } = params;
+    const seasonId = await resolveSkillsSeason(matchType, season);
+    const [{ teams, total }, places] = await Promise.all([
+      skillsQueries.getRankings(pool, { ...params, seasonId }),
+      skillsQueries.getRankingPlaces(pool, { matchType, seasonId, grade }),
+    ]);
+    res.json({
+      matchType, seasonId, grade, page, pageSize, total, teams,
+      totalInGrade: places.teams, countries: places.countries, lastUpdated: places.lastUpdated,
+    });
+  } catch (error) {
+    if (error instanceof RankingsParamError) return res.status(400).json({ error: error.message });
+    console.error('Error fetching rankings:', error);
+    res.status(500).json({ error: 'Error fetching rankings' });
+  }
+});
+
 // Seasons of a program that have skills standings, for the season pickers.
 // The program's current season is always included, even before its first sync.
 // [{ seasonId, name, teams, lastUpdated, isCurrent }], newest first.
@@ -2542,6 +2566,7 @@ app.get('/api', (req, res) => {
       'GET /api/health - Health check',
       'GET /api/programs - Get competition programs',
       'GET /api/search - Search teams',
+      'GET /api/rankings - World skills rankings by grade',
       'GET /api/teams/:number - Get team details',
       'POST /api/auth/login - User login',
       'POST /api/logout - User logout',
