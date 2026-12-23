@@ -3,7 +3,7 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import {
-  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList, UserCheck, CalendarDays,
+  Heart, GitCompare, Home, Upload, Trash2, User, LogOut, Settings, LogIn, BookOpen, ChevronDown, Menu, Users, ClipboardList, UserCheck, CalendarDays, Globe,
 } from 'lucide-react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useRef, useState, type ComponentType } from 'react';
@@ -146,9 +146,10 @@ export function Header() {
               </span>
             </Link>
 
-            {/* Desktop and tablet */}
-            <nav className="hidden md:flex items-center gap-1" aria-label="Main">
+            {/* Desktop */}
+            <nav className="hidden lg:flex items-center gap-1" aria-label="Main">
               {topLink({ icon: Home, label: 'Home', path: '/' })}
+              {topLink({ icon: Globe, label: 'Rankings', path: '/rankings' })}
               {topLink({ icon: CalendarDays, label: 'Matches', path: '/matches' })}
 
               <DropdownMenu.Root modal={false}>
@@ -181,8 +182,8 @@ export function Header() {
                   <DropdownMenu.Trigger asChild>
                     <Button variant="ghost" size="sm" aria-label={`Account: ${user?.username ?? ''}`} className={`flex items-center gap-2 ${idleButton}`}>
                       <User className="h-4 w-4" />
-                      <span className="hidden lg:inline max-w-[8rem] truncate">{user?.username}</span>
-                      <span className="hidden lg:inline text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{user?.role}</span>
+                      <span className="hidden xl:inline max-w-[8rem] truncate">{user?.username}</span>
+                      <span className="hidden xl:inline text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">{user?.role}</span>
                       <ChevronDown className="h-3.5 w-3.5 opacity-70" />
                     </Button>
                   </DropdownMenu.Trigger>
@@ -211,10 +212,10 @@ export function Header() {
               )}
             </nav>
 
-            {/* Phone: everything in one menu */}
+            {/* Phone and tablet: everything in one menu */}
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
-                <Button ref={phoneTriggerRef} variant="ghost" className={`md:hidden relative h-10 w-10 p-0 ${idleButton}`}
+                <Button ref={phoneTriggerRef} variant="ghost" className={`lg:hidden relative h-10 w-10 p-0 ${idleButton}`}
                   aria-label={teamsCount ? `Menu, ${teamsCount} saved teams` : 'Menu'}>
                   <Menu className="h-5 w-5" />
                   {teamsCount > 0 && <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-blue-600" />}
@@ -224,6 +225,7 @@ export function Header() {
                 <DropdownMenu.Content align="end" sideOffset={6}
                   className={`${menuContent} w-60 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto`}>
                   {menuLink({ icon: Home, label: 'Home', path: '/' })}
+                  {menuLink({ icon: Globe, label: 'Rankings', path: '/rankings' })}
                   {menuLink({ icon: CalendarDays, label: 'Matches', path: '/matches' })}
                   <DropdownMenu.Label className="px-3 pt-2 pb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
                     My Teams

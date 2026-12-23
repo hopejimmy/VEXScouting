@@ -119,6 +119,83 @@ export async function getEventSkills(pool, { teamNumbers, matchType, seasonId })
   return rows;
 }
 
+// What a rankings list can be ordered by. Fixed SQL, never user input.
+const RANKING_SORTS = {
+  overall: 's.rank ASC',
+  driver: 's.driverSkills DESC NULLS LAST',
+  autonomous: 's.autonomousSkills DESC NULLS LAST',
+};
+export const RANKING_SORT_KEYS = Object.keys(RANKING_SORTS);
+
+/** Text to match literally inside a LIKE pattern. */
+const likeText = (text) => text.replace(/[\\%_]/g, '\\$&');
+
+/**
+ * One page of a grade's world skills ranking in a season, best first.
+ *
+ * `country` and `region` narrow the list; `sort` orders it. Each team's
+ * `position` is its place in that list (ties share a place). `q` (team number
+ * or name) only picks which rows are returned, so a team found by name still
+ * shows its real position.
+ */
+export async function getRankings(pool, {
+  matchType, seasonId, grade, country = null, region = null, q = '', sort = 'overall', page = 1, pageSize = 50,
+}) {
+  const order = RANKING_SORTS[sort];
+  const list = `
+    WITH list AS (
+      SELECT s.teamNumber, s.teamName, s.organization, s.eventRegion, s.countryRegion, ${STAT_COLUMNS},
+             (RANK() OVER (ORDER BY ${order}))::int AS position
+        FROM skills_standings s
+       WHERE s.matchType = $1 AND s.seasonId = $2 AND s.grade = $3 AND s.rank IS NOT NULL
+         AND ($4::text IS NULL OR s.countryRegion = $4)
+         AND ($5::text IS NULL OR s.eventRegion = $5)
+    ), found AS (
+      SELECT * FROM list
+       WHERE $6::text = '' OR LOWER(teamNumber) LIKE LOWER($7) OR LOWER(teamName) LIKE LOWER($7)
+    )`;
+  const params = [matchType, seasonId, grade, country, region, q, `%${likeText(q)}%`];
+  const [{ rows }, { rows: [{ total }] }] = await Promise.all([
+    pool.query(`${list} SELECT * FROM found ORDER BY position, rank, teamNumber LIMIT $8 OFFSET $9`,
+      [...params, pageSize, (page - 1) * pageSize]),
+    pool.query(`${list} SELECT COUNT(*)::int AS total FROM found`, params),
+  ]);
+  return { teams: rows.map(row => ({ ...formatTeam(row, matchType, seasonId), position: row.position })), total };
+}
+
+/**
+ * Countries and their regions in a grade's world ranking, for the filters:
+ * { countries: [{ name, teams, regions: [{ name, teams }] }], teams, lastUpdated }.
+ * Both lists are alphabetical.
+ */
+export async function getRankingPlaces(pool, { matchType, seasonId, grade }) {
+  const { rows } = await pool.query(`
+    SELECT countryRegion, eventRegion, COUNT(*)::int AS teams, MAX(lastUpdated) AS lastupdated
+      FROM skills_standings
+     WHERE matchType = $1 AND seasonId = $2 AND grade = $3 AND rank IS NOT NULL
+     GROUP BY countryRegion, eventRegion
+  `, [matchType, seasonId, grade]);
+
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const countries = new Map();
+  let teams = 0;
+  let lastUpdated = null;
+  for (const row of rows) {
+    teams += row.teams;
+    if (row.lastupdated && (!lastUpdated || row.lastupdated > lastUpdated)) lastUpdated = row.lastupdated;
+    if (!row.countryregion) continue;
+    const country = countries.get(row.countryregion) ?? { name: row.countryregion, teams: 0, regions: [] };
+    country.teams += row.teams;
+    if (row.eventregion) country.regions.push({ name: row.eventregion, teams: row.teams });
+    countries.set(country.name, country);
+  }
+  return {
+    countries: [...countries.values()].map(c => ({ ...c, regions: c.regions.sort(byName) })).sort(byName),
+    teams,
+    lastUpdated,
+  };
+}
+
 /** Seasons of a program that have standings: [{ seasonId, teams, lastUpdated }], newest first. */
 export async function listSeasonsWithData(pool, matchType) {
   const { rows } = await pool.query(`

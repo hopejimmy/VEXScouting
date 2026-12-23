@@ -28,6 +28,11 @@ export function Footer() {
             <h3 className="font-semibold text-gray-900 mb-3">Platform</h3>
             <ul className="space-y-2 text-sm text-gray-600">
               <li>
+                <a href="/rankings" className="hover:text-blue-600 transition-colors">
+                  World Rankings
+                </a>
+              </li>
+              <li>
                 <a href="/favorites" className="hover:text-blue-600 transition-colors">
                   Favorites
                 </a>
