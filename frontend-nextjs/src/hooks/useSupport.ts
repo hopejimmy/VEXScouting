@@ -43,7 +43,7 @@ export async function startCheckout(amountCents: number, interval: SupportInterv
       body: JSON.stringify({ amountCents, interval }),
     });
   } catch {
-    throw new Error('Could not reach VEXScouting. Check your connection and try again.');
+    throw new Error('Could not reach VEX Scouting. Check your connection and try again.');
   }
   const body = await response.json().catch(() => ({}));
   if (response.ok && typeof body.url === 'string') return body.url;

@@ -257,7 +257,7 @@ try {
   const key = process.env.STRIPE_SECRET_KEY;
   support = createSupport({
     pool,
-    stripe: key ? new Stripe(key, { maxNetworkRetries: 2, appInfo: { name: 'VEXScouting', url: 'https://www.vexscouting.ca' } }) : null,
+    stripe: key ? new Stripe(key, { maxNetworkRetries: 2, appInfo: { name: 'VEX Scouting', url: 'https://www.vexscouting.ca' } }) : null,
     enabled: process.env.SUPPORT_ON === 'on',
     siteUrl: process.env.SUPPORT_SITE_URL || process.env.FRONTEND_URL || 'http://localhost:3001',
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,

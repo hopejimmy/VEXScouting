@@ -28,10 +28,10 @@ export function SupportPage() {
       <Header />
       <main className="mx-auto max-w-2xl px-4 py-8 sm:px-6">
         <h1 className="flex items-center gap-2 text-3xl font-bold text-gray-900">
-          <Heart className="h-7 w-7 text-rose-500" aria-hidden /> Support VEXScouting
+          <Heart className="h-7 w-7 text-rose-500" aria-hidden /> Support VEX Scouting
         </h1>
         <p className="mt-2 text-gray-600">
-          VEXScouting is free for every team, with no ads. If it helps your team, a small gift keeps it running and growing.
+          VEX Scouting is free for every team, with no ads. If it helps your team, a small gift keeps it running and growing.
         </p>
         <Suspense fallback={<FormSkeleton />}>
           <SupportBody />
@@ -173,7 +173,7 @@ function GiftForm({ config }: { config: SupportConfig }) {
       {gift !== null && gift > 0 && (
         <label className="mt-4 flex items-start gap-2 text-sm text-gray-700">
           <Checkbox checked={coverFee} onCheckedChange={v => setCoverFee(v === true)} data-testid="support-cover-fee" className="mt-0.5" />
-          <span>Add {formatCad(fee)} to help cover the card fee, so more of your {formatCad(gift)} reaches VEXScouting.</span>
+          <span>Add {formatCad(fee)} to help cover the card fee, so more of your {formatCad(gift)} reaches VEX Scouting.</span>
         </label>
       )}
 
@@ -232,7 +232,7 @@ function Confirm({ gift, total, interval, coverFee, onBack }: { gift: number; to
           <Lock /> {busy ? 'Opening secure payment…' : 'Continue to payment'}
         </Button>
       </div>
-      <p className="mt-4 text-xs text-gray-500">Payments are handled by Stripe. VEXScouting never sees your card details.</p>
+      <p className="mt-4 text-xs text-gray-500">Payments are handled by Stripe. VEX Scouting never sees your card details.</p>
     </Card>
   );
 }
@@ -241,14 +241,14 @@ function FinePrint({ portalUrl }: { portalUrl: string | null }) {
   return (
     <div className="mt-6 space-y-2 text-sm text-gray-600">
       <p>Students: please ask a parent or guardian before giving.</p>
-      <p>VEXScouting is not a registered charity, so gifts are not tax-deductible and no tax receipt is issued. Nothing is given in return.</p>
+      <p>VEX Scouting is not a registered charity, so gifts are not tax-deductible and no tax receipt is issued. Nothing is given in return.</p>
       {SUPPORT_CONTACT && (
         <p>For larger gifts or sponsorships, email <a className="text-blue-600 hover:underline" href={`mailto:${SUPPORT_CONTACT}`}>{SUPPORT_CONTACT}</a>.</p>
       )}
       {portalUrl && (
         <p>Already giving monthly? <a className="text-blue-600 hover:underline" href={portalUrl} target="_blank" rel="noopener noreferrer" data-testid="support-portal">Change or cancel your gift</a>.</p>
       )}
-      <p><Link href="/" className="text-blue-600 hover:underline">Back to VEXScouting</Link></p>
+      <p><Link href="/" className="text-blue-600 hover:underline">Back to VEX Scouting</Link></p>
     </div>
   );
 }

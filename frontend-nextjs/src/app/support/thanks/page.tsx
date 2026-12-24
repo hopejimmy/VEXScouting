@@ -5,7 +5,7 @@ import { ThanksPage } from '@/components/support/ThanksView';
 import { SUPPORT_PAGE_ON } from '@/lib/support';
 
 export const metadata: Metadata = {
-  title: 'Thank you | VEXScouting',
+  title: 'Thank you | VEX Scouting',
   robots: { index: false },
 };
 
