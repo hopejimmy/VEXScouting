@@ -13,12 +13,11 @@ build/
 .next/
 out/
 
-# Environment variables
+# Environment variables (real secrets: never commit; env.template / example.env hold placeholders)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+env.txt
 
 # Database files (keep structure, ignore data)
 *.db
