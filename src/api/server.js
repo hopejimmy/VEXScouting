@@ -14,6 +14,7 @@ import jwt from 'jsonwebtoken';
 import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, backfillEventStats, saveEventStats } from './services/analysis.js';
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter, supportLimiter } from './middleware/rateLimiter.js';
+import { aiCrawlerGuard } from './middleware/aiCrawlers.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
 import { ROBOTEVENTS_API_BASE } from './config/robotevents.js';
 import cron from 'node-cron';
@@ -121,6 +122,8 @@ const corsOptions = {
   optionsSuccessStatus: 200
 };
 
+// First, so a refused crawler costs no rate-limit slot, database or VEX API call.
+app.use(aiCrawlerGuard);
 app.use(cors(corsOptions));
 // Stripe's webhook needs the raw body to check its signature, so it is
 // registered before the JSON body parser.
