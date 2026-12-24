@@ -195,8 +195,19 @@ export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, p
     /** body → { url } of the Stripe Checkout page. */
     async createCheckout(body) {
       const gift = parseSupportRequest(body);
+      const params = checkoutParams(gift, siteUrl);
       await ensureProduct();
-      const cs = await stripe.checkout.sessions.create(checkoutParams(gift, siteUrl));
+      let cs;
+      try {
+        cs = await stripe.checkout.sessions.create(params);
+      } catch (err) {
+        // The product may have been archived since it was last checked:
+        // check it again (re-activating it) and try once more
+        if (err?.rawType !== 'invalid_request_error' && err?.type !== 'StripeInvalidRequestError') throw err;
+        productReady = null;
+        await ensureProduct();
+        cs = await stripe.checkout.sessions.create(params);
+      }
       return { url: cs.url };
     },
 

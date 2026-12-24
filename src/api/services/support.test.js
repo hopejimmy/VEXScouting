@@ -127,7 +127,7 @@ test('sessionSummary: only status, paid, interval and amount (no email or name)'
 });
 
 // A Stripe client whose API calls are recorded; webhooks are Stripe's real helper
-function fakeStripe({ productExists = true, productActive = true, failRetrieveOnce = false, createRace = false, sessionMeta = { kind: 'support', interval: 'once' } } = {}) {
+function fakeStripe({ productExists = true, productActive = true, failRetrieveOnce = false, createRace = false, sessionMeta = { kind: 'support', interval: 'once' }, rejectInactive = false } = {}) {
   const calls = [];
   let failed = false;
   return {
@@ -149,7 +149,12 @@ function fakeStripe({ productExists = true, productActive = true, failRetrieveOn
     },
     checkout: {
       sessions: {
-        async create(params) { calls.push(['sessions.create', params.mode, params.line_items[0].price_data.unit_amount]); return { id: 'cs_test_new', url: 'https://checkout.stripe.com/c/pay/cs_test_new' }; },
+        async create(params) {
+          calls.push(['sessions.create', params.mode, params.line_items[0].price_data.unit_amount]);
+          if (rejectInactive && !productActive) throw Object.assign(new Error('The product is inactive'), { type: 'StripeInvalidRequestError', rawType: 'invalid_request_error' });
+          return { id: 'cs_test_new', url: 'https://checkout.stripe.com/c/pay/cs_test_new' };
+        },
+        archive() { productActive = false; },
         async retrieve(id) { calls.push(['sessions.retrieve', id]); return session({ id, metadata: sessionMeta }); },
       },
     },
@@ -216,6 +221,22 @@ test('createCheckout: an archived product is re-activated; a product made by ano
   const race = fakeStripe({ productExists: false, createRace: true });
   assert.ok(await make({ stripe: race }).support.createCheckout({ amountCents: 500, interval: 'once' }));
   assert.deepEqual(race.calls.map(c => c[0]), ['products.retrieve', 'products.create', 'sessions.create']);
+});
+
+test('createCheckout: a product archived while running is re-checked and re-activated on the next gift; other errors are not retried', async () => {
+  const stripe = fakeStripe({ rejectInactive: true });
+  const { support } = make({ stripe });
+  await support.createCheckout({ amountCents: 500, interval: 'once' });
+  stripe.checkout.sessions.archive();
+  assert.ok(await support.createCheckout({ amountCents: 500, interval: 'once' }));
+  assert.deepEqual(stripe.calls.map(c => c[0]), [
+    'products.retrieve', 'sessions.create',
+    'sessions.create', 'products.retrieve', 'products.update', 'sessions.create',
+  ]);
+  const down = fakeStripe();
+  down.checkout.sessions.create = async () => { throw Object.assign(new Error('network'), { type: 'StripeConnectionError' }); };
+  await assert.rejects(make({ stripe: down }).support.createCheckout({ amountCents: 500, interval: 'once' }), /network/);
+  assert.deepEqual(down.calls.map(c => c[0]), ['products.retrieve'], 'not retried');
 });
 
 test('summary: rejects malformed session ids before asking Stripe', async () => {
