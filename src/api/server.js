@@ -1672,11 +1672,19 @@ app.get('/api/analysis/performance', async (req, res) => {
 app.get('/api/search', async (req, res) => {
   // Any team known in the program (any season) whose number or name matches;
   // stats from the requested (default: current) season, unranked teams last.
+  // At most the 100 closest matches of each grade; `total` and `counts` (by
+  // grade) say how many there are.
   const { q, matchType, season } = req.query;
   try {
-    const teams = await forSkillsPrograms(matchType, season, (mt, seasonId) =>
-      skillsQueries.searchTeams(pool, { q: q || '', matchType: mt, seasonId }));
-    res.json({ teams, total: teams.length });
+    const teams = [];
+    const counts = {};
+    await forSkillsPrograms(matchType, season, async (mt, seasonId) => {
+      const found = await skillsQueries.searchTopTeams(pool, { q: q || '', matchType: mt, seasonId });
+      teams.push(...found.teams);
+      for (const [grade, n] of Object.entries(found.counts)) counts[grade] = (counts[grade] || 0) + n;
+      return [];
+    });
+    res.json({ teams, total: Object.values(counts).reduce((a, b) => a + b, 0), counts });
   } catch (error) {
     console.error('Error searching teams:', error);
     res.status(500).json({ error: 'Error searching teams' });

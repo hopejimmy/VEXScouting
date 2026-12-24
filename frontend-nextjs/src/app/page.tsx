@@ -20,15 +20,11 @@ import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
 import { useProgramSeason } from '@/hooks/useProgramSeason';
 import { programLabel } from '@/lib/seasons';
 import { GRADE_INFO, gradeInfo, gradesFor, type Grade } from '@/lib/grades';
+import { matchCounts, type TeamsResponse } from '@/lib/teamSearch';
 import type { Team } from '@/types/skills';
 
 // Force dynamic rendering for pages that use searchParams
 export const dynamic = 'force-dynamic';
-
-interface TeamsResponse {
-  teams: Team[];
-  total: number;
-}
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -140,6 +136,11 @@ function HomeContent() {
           .map(g => ({ key: g, title: `${GRADE_INFO[g].label} world ranking`, teams: teams.filter(t => inGrade(t, g)) })),
         ...(gradeFilter ? [] : [{ key: 'other', title: 'No world rank this season', teams: otherTeams }]),
       ].filter(group => group.teams.length > 0);
+  // How many teams matched in all: the server sends only the closest ones of each grade
+  const counts = matchCounts(data);
+  const listed = gradeFilter ? counts.grade(gradeFilter) : counts.total;
+  const shown = resultGroups.reduce((n, group) => n + group.teams.length, 0);
+  const groupTotal = (key: string) => key === 'all' ? counts.total : counts.grade(key);
   const hasQuery = query.trim().length > 0;
   const isTyping = inputQuery.trim() !== query.trim(); // User is typing but search hasn't triggered yet
 
@@ -393,7 +394,7 @@ function HomeContent() {
                 <span className="text-sm text-gray-600 mr-1">Grade:</span>
                 {[null, ...programGrades].map(g => {
                   const active = g === gradeFilter;
-                  const count = g ? teams.filter(t => inGrade(t, g)).length : teams.length;
+                  const count = g ? counts.grade(g) : counts.total;
                   return (
                     <Button
                       key={g ?? 'all'}
@@ -407,6 +408,12 @@ function HomeContent() {
                   );
                 })}
               </div>
+            )}
+
+            {hasResults && counts.partial && shown > 0 && shown < listed && (
+              <p className="mb-6 text-center text-sm text-gray-600">
+                Showing the {shown} closest matches out of {listed}. Type more of the number or name to narrow it down.
+              </p>
             )}
 
             {hasResults && resultGroups.length === 0 && (
@@ -423,7 +430,9 @@ function HomeContent() {
                       <Badge variant="secondary" className={gradeInfo(group.key)!.badgeClass}>{gradeInfo(group.key)!.short}</Badge>
                     )}
                     {group.title}
-                    <span className="text-sm font-normal text-gray-500">({group.teams.length})</span>
+                    <span className="text-sm font-normal text-gray-500">
+                      ({group.teams.length < groupTotal(group.key) ? `${group.teams.length} of ${groupTotal(group.key)}` : group.teams.length})
+                    </span>
                   </h3>
                 )}
               <motion.div 

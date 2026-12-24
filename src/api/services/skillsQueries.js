@@ -17,13 +17,14 @@ const STAT_COLUMNS = `
 const GRADE_ORDER = `CASE s.grade WHEN 'High School' THEN 1 WHEN 'Middle School' THEN 2
   WHEN 'Elementary School' THEN 3 ELSE 4 END`;
 
+const LIST_ORDER = `(s.rank IS NULL), ${GRADE_ORDER}, s.rank, i.teamNumber`;
+
 /**
- * Teams of a program matching `teamFilter` (a SQL condition on the alias t,
- * using parameters from $3 on), with identity from their latest season and
- * stats from `seasonId`. Ranked teams first, grade by grade, by rank.
+ * SQL for the teams of a program matching `teamFilter` (a condition on the
+ * alias t, using parameters from $3 on), with identity from their latest
+ * season and stats from season $2, plus `extraColumns`.
  */
-async function teamsWithSeasonStats(pool, { matchType, seasonId, teamFilter, filterParams }) {
-  const { rows } = await pool.query(`
+const teamsSql = (teamFilter, extraColumns = '') => `
     WITH matched AS (
       SELECT DISTINCT t.teamNumber FROM skills_standings t
        WHERE t.matchType = $1 AND (${teamFilter})
@@ -37,22 +38,62 @@ async function teamsWithSeasonStats(pool, { matchType, seasonId, teamFilter, fil
        ORDER BY l.teamNumber, l.seasonId DESC
     )
     SELECT i.teamNumber, i.teamName, i.organization, i.eventRegion, i.countryRegion,
-           ${STAT_COLUMNS}
+           ${STAT_COLUMNS}${extraColumns}
       FROM ident i
       LEFT JOIN skills_standings s
-        ON s.teamNumber = i.teamNumber AND s.matchType = $1 AND s.seasonId = $2
-     ORDER BY (s.rank IS NULL), ${GRADE_ORDER}, s.rank, i.teamNumber
-  `, [matchType, seasonId, ...filterParams]);
+        ON s.teamNumber = i.teamNumber AND s.matchType = $1 AND s.seasonId = $2`;
+
+/** All matching teams (see teamsSql). Ranked teams first, grade by grade, by rank. */
+async function teamsWithSeasonStats(pool, { matchType, seasonId, teamFilter, filterParams }) {
+  const { rows } = await pool.query(
+    `${teamsSql(teamFilter)} ORDER BY ${LIST_ORDER}`, [matchType, seasonId, ...filterParams]);
   return rows.map(row => formatTeam(row, matchType, seasonId));
 }
 
-/** Search by team number or name within a program. */
+const NUMBER_OR_NAME_LIKE = 'LOWER(t.teamNumber) LIKE LOWER($3) OR LOWER(t.teamName) LIKE LOWER($3)';
+
+/** Every team whose number or name matches, within a program. */
 export function searchTeams(pool, { q, matchType, seasonId }) {
   return teamsWithSeasonStats(pool, {
     matchType, seasonId,
-    teamFilter: 'LOWER(t.teamNumber) LIKE LOWER($3) OR LOWER(t.teamName) LIKE LOWER($3)',
+    teamFilter: NUMBER_OR_NAME_LIKE,
     filterParams: [`%${q ?? ''}%`],
   });
+}
+
+/** Most teams of one grade a search returns; a three-digit number rarely matches more. */
+export const SEARCH_PER_GRADE = 100;
+
+/**
+ * The search page's results: like searchTeams, but at most `perGrade` teams of
+ * each grade, so a one-letter search does not send the whole program. The cap
+ * is per grade so that the page's grade filter always has teams to show. Teams
+ * kept are the closest matches: number or name equal to `q`, then starting
+ * with it, then containing it; the better ranked first within each. They are
+ * listed in the usual order.
+ *
+ * `counts` says how many matched, kept or not, by grade; teams without a rank
+ * this season (or without a known grade) count as 'other'.
+ */
+export async function searchTopTeams(pool, { q, matchType, seasonId, perGrade = SEARCH_PER_GRADE }) {
+  const text = q ?? '';
+  const { rows } = await pool.query(`
+    SELECT * FROM (
+      SELECT c.*,
+             ROW_NUMBER() OVER (PARTITION BY c.search_group ORDER BY c.closeness, c.list_position) AS group_place,
+             (COUNT(*) OVER (PARTITION BY c.search_group))::int AS group_total
+        FROM (${teamsSql(NUMBER_OR_NAME_LIKE, `,
+           CASE WHEN s.rank IS NOT NULL AND s.grade IN ('High School', 'Middle School', 'Elementary School')
+                THEN s.grade ELSE 'other' END AS search_group,
+           CASE WHEN LOWER($4) IN (LOWER(i.teamNumber), LOWER(i.teamName)) THEN 1
+                WHEN LOWER(i.teamNumber) LIKE LOWER($5) OR LOWER(i.teamName) LIKE LOWER($5) THEN 2
+                ELSE 3 END AS closeness,
+           ROW_NUMBER() OVER (ORDER BY ${LIST_ORDER}) AS list_position`)}) c
+    ) g WHERE group_place <= $6 ORDER BY list_position`,
+    [matchType, seasonId, `%${text}%`, text.trim(), `${text}%`, perGrade]);
+  const counts = {};
+  for (const row of rows) counts[row.search_group] = row.group_total;
+  return { teams: rows.map(row => formatTeam(row, matchType, seasonId)), counts };
 }
 
 /** Several teams by number within a program. */

@@ -403,6 +403,36 @@ test('queries: world ranks are per grade, so teams are listed grade by grade', {
   ]);
 });
 
+test('search: the closest matches of each grade, with how many matched in all', { skip }, async () => {
+  await newSchema();
+  const HS = 'High School', MS = 'Middle School';
+  // 30 better ranked teams contain "7", then the ones that start with it, then the exact one
+  for (let i = 1; i <= 30; i++) await insertNew(`${100 + i}7A`, 'VRC', 204, i, 200, `Team ${i}`, HS);
+  await insertNew('7X', 'VRC', 204, 31, 90, 'Starts', HS);
+  await insertNew('7', 'VRC', 204, 32, 80, 'Exact', HS);
+  await insertNew('500Z', 'VRC', 204, 33, 70, '7', HS);                 // named exactly "7"
+  await insertNew('17M', 'VRC', 204, 1, 100, 'Middle', MS);
+  await insertNew('7OLD', 'VRC', 197, 5, 100, 'Old Only', HS);          // no rank this season
+  await insertNew('88B', 'VRC', 204, 34, 60, 'No match', HS);
+  const search = async (q, perGrade) => {
+    const { teams, counts } = await mod.queries.searchTopTeams(pool, { q, matchType: 'VRC', seasonId: 204, perGrade });
+    return { numbers: teams.map(t => t.teamNumber), teams, counts };
+  };
+
+  const top = await search('7', 4);
+  // Kept: exact number, exact name, starts with, best ranked of the rest; listed by rank as before
+  assert.deepEqual(top.numbers, ['1017A', '7X', '7', '500Z', '17M', '7OLD']);
+  assert.deepEqual(top.counts, { [HS]: 33, [MS]: 1, other: 1 });
+
+  // Under the cap: the same teams, fields and order as the full search
+  for (const q of ['7', '17', 'team 2', 'EXACT', 'zzz', '']) {
+    const all = await mod.queries.searchTeams(pool, { q, matchType: 'VRC', seasonId: 204 });
+    const capped = await search(q);
+    assert.deepEqual(capped.teams, all, `q=${q}`);
+    assert.equal(Object.values(capped.counts).reduce((a, b) => a + b, 0), all.length);
+  }
+});
+
 test('rankings: one grade, filtered, sorted and paged, with positions that search does not change', { skip }, async () => {
   await newSchema();
   const insert = (num, rank, driver, autonomous, country, region, { grade = 'High School', season = 204, name = `Team ${num}` } = {}) => pool.query(
