@@ -45,12 +45,12 @@ export interface SupportSession {
  * English and French Canadian ways of writing it both work:
  *   "5", "5.5", "5.50", "$5", "C$5", "1,000", "1,000.50"   (comma groups thousands)
  *   "5,50", "5,50 $", "1 000", "1 000,50 $"               (comma is the decimal mark)
- * Anything ambiguous or malformed ("1,0,0", "5.555", "-5") is not an amount.
+ * Anything ambiguous or malformed ("1,0,0", "0,500", "5.555", "-5") is not an amount.
  */
 export function parseDollars(text: string): number | null {
   let t = text.trim().replace(/^c?\$\s*/i, '').replace(/\s*\$$/, '').trim();
-  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, '');                       // 1,000.50
-  else if (/^\d{1,3}([ \u00a0\u202f]\d{3})+(,\d{1,2})?$/.test(t)) t = t.replace(/[ \u00a0\u202f]/g, '').replace(',', '.');   // 1 000,50
+  if (/^[1-9]\d{0,2}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, '');                       // 1,000.50
+  else if (/^[1-9]\d{0,2}([ \u00a0\u202f]\d{3})+(,\d{1,2})?$/.test(t)) t = t.replace(/[ \u00a0\u202f]/g, '').replace(',', '.');   // 1 000,50
   else if (/^\d+,\d{1,2}$/.test(t)) t = t.replace(',', '.');                                    // 5,50
   if (!/^\d+(\.\d{1,2})?$/.test(t) && !/^\.\d{1,2}$/.test(t)) return null;
   const [whole, frac = ''] = t.split('.');

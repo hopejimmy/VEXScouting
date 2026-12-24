@@ -12,7 +12,7 @@ test('parseDollars: whole cents from what people type', () => {
     // French Canadian: decimal comma, space thousands, trailing $
     ['5,555', 555500 /* English thousands: over the limit, rejected by checkAmount */], ['5,50', 550], ['5,5', 550], ['1,00', 100], ['5,50 $', 550], ['5 $', 500], ['1 000', 100000], ['1 000,50 $', 100050], ['1\u00a0000', 100000],
     ['', null], ['   ', null], ['-5', null], ['5.555', null], ['5.', null], ['abc', null], ['5e2', null], ['$', null],
-    ['1,0,0', null], ['1,000,50', null], ['10 00', null], ['1,000,000.5.5', null], ['5,50.25', null],
+    ['1,0,0', null], ['0,500', null], ['0,999', null], ['0 500', null], ['0,50', 50], ['05,50', 550], ['1,000,50', null], ['10 00', null], ['1,000,000.5.5', null], ['5,50.25', null],
   ];
   for (const [text, cents] of cases) assert.equal(parseDollars(text), cents, JSON.stringify(text));
 });
