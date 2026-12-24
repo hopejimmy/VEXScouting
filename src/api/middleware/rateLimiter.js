@@ -32,3 +32,13 @@ export const adminLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Admin rate limit exceeded.' },
 });
+
+// Support checkout and thank-you lookups: 20 per 15 min per IP. Real donors
+// need one or two; this slows anyone scripting Checkout Sessions.
+export const supportLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many attempts, please wait a few minutes and try again.' },
+});
