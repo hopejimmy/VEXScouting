@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import Stripe from 'stripe';
 import {
   parseSupportRequest, checkoutParams, donationFromEvent, sessionSummary, createSupport,
-  SupportInputError, MIN_CENTS, MAX_CENTS, PRODUCT_ID,
+  SupportInputError, MIN_CENTS, MAX_CENTS, PRODUCT_ID, PRODUCT_NAME,
 } from './support.js';
 
 const SITE = 'https://www.vexscouting.ca/';
@@ -129,7 +129,7 @@ test('sessionSummary: only status, paid, interval and amount (no email or name)'
 });
 
 // A Stripe client whose API calls are recorded; webhooks are Stripe's real helper
-function fakeStripe({ productExists = true, productActive = true, failRetrieveOnce = false, createRace = false, sessionMeta = { kind: 'support', interval: 'once' }, rejectInactive = false } = {}) {
+function fakeStripe({ productExists = true, productActive = true, productName = PRODUCT_NAME, failRetrieveOnce = false, createRace = false, sessionMeta = { kind: 'support', interval: 'once' }, rejectInactive = false } = {}) {
   const calls = [];
   let failed = false;
   return {
@@ -140,14 +140,14 @@ function fakeStripe({ productExists = true, productActive = true, failRetrieveOn
         calls.push(['products.retrieve', id]);
         if (failRetrieveOnce && !failed) { failed = true; throw Object.assign(new Error('timeout'), { type: 'StripeConnectionError' }); }
         if (!productExists) throw Object.assign(new Error('No such product'), { code: 'resource_missing' });
-        return { id, active: productActive };
+        return { id, active: productActive, name: productName };
       },
       async create(params) {
-        calls.push(['products.create', params.id]);
+        calls.push(['products.create', params.id, params.name]);
         if (createRace) throw Object.assign(new Error('Product already exists'), { code: 'resource_already_exists' });
         productExists = true; return { id: params.id };
       },
-      async update(id, params) { calls.push(['products.update', id, params.active]); productActive = params.active; return { id, active: params.active }; },
+      async update(id, params) { calls.push(['products.update', id, params.active, params.name]); productActive = params.active; productName = params.name; return { id, active: params.active, name: params.name }; },
     },
     checkout: {
       sessions: {
@@ -202,7 +202,7 @@ test('createCheckout: checks the input first, creates the product once, returns 
   assert.deepEqual(await support.createCheckout({ amountCents: 500, interval: 'once' }), { url: 'https://checkout.stripe.com/c/pay/cs_test_new' });
   await support.createCheckout({ amountCents: 300, interval: 'month' });
   assert.deepEqual(stripe.calls, [
-    ['products.retrieve', PRODUCT_ID], ['products.create', PRODUCT_ID],
+    ['products.retrieve', PRODUCT_ID], ['products.create', PRODUCT_ID, 'Support VEX Scouting'],
     ['sessions.create', 'payment', 500], ['sessions.create', 'subscription', 300],
   ]);
 });
@@ -219,10 +219,24 @@ test('createCheckout: an archived product is re-activated; a product made by ano
   const archived = fakeStripe({ productActive: false });
   await make({ stripe: archived }).support.createCheckout({ amountCents: 500, interval: 'once' });
   assert.deepEqual(archived.calls.map(c => c[0]), ['products.retrieve', 'products.update', 'sessions.create']);
-  assert.deepEqual(archived.calls[1], ['products.update', PRODUCT_ID, true]);
+  assert.deepEqual(archived.calls[1], ['products.update', PRODUCT_ID, true, PRODUCT_NAME]);
   const race = fakeStripe({ productExists: false, createRace: true });
   assert.ok(await make({ stripe: race }).support.createCheckout({ amountCents: 500, interval: 'once' }));
   assert.deepEqual(race.calls.map(c => c[0]), ['products.retrieve', 'products.create', 'sessions.create']);
+});
+
+test('createCheckout: a product with the old name is renamed once, then left alone', async () => {
+  const stripe = fakeStripe({ productName: 'Support VEXScouting' });
+  const { support } = make({ stripe });
+  await support.createCheckout({ amountCents: 500, interval: 'once' });
+  await support.createCheckout({ amountCents: 500, interval: 'once' });
+  assert.deepEqual(stripe.calls.map(c => c[0]), ['products.retrieve', 'products.update', 'sessions.create', 'sessions.create']);
+  assert.deepEqual(stripe.calls[1], ['products.update', PRODUCT_ID, true, 'Support VEX Scouting']);
+});
+
+test('checkoutParams: descriptions use the site name as written on the site', () => {
+  assert.equal(checkoutParams({ amountCents: 500, interval: 'once' }, SITE).payment_intent_data.description, 'Support VEX Scouting (one-time)');
+  assert.equal(checkoutParams({ amountCents: 500, interval: 'month' }, SITE).subscription_data.description, 'Support VEX Scouting (monthly)');
 });
 
 test('createCheckout: a product archived while running is re-checked and re-activated on the next gift; other errors are not retried', async () => {

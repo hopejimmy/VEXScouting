@@ -64,11 +64,11 @@ function ThanksBody() {
           {state === 'paid' && amount && (
             <p className="mt-3 text-lg text-gray-800" data-testid="support-thanks-amount">
               {monthly
-                ? <>Your support of <strong>{amount}</strong> every month helps keep VEXScouting free for every team.</>
-                : <>Your <strong>{amount}</strong> {intervalText('once')} gift helps keep VEXScouting free for every team.</>}
+                ? <>Your support of <strong>{amount}</strong> every month helps keep VEX Scouting free for every team.</>
+                : <>Your <strong>{amount}</strong> {intervalText('once')} gift helps keep VEX Scouting free for every team.</>}
             </p>
           )}
-          {state === 'paid' && !amount && <p className="mt-3 text-lg text-gray-800">Your gift helps keep VEXScouting free for every team.</p>}
+          {state === 'paid' && !amount && <p className="mt-3 text-lg text-gray-800">Your gift helps keep VEX Scouting free for every team.</p>}
           {state === 'processing' && (
             <p className="mt-3 text-gray-700" data-testid="support-thanks-processing">Your payment is still being processed. Stripe will email your receipt once it goes through.</p>
           )}
@@ -81,7 +81,7 @@ function ThanksBody() {
               Need to change or cancel later? Use the link in your receipt, or <a className="text-blue-600 hover:underline" href={portalUrl} target="_blank" rel="noopener noreferrer">manage your gift here</a>.
             </p>
           )}
-          <Button asChild size="lg" className="mt-6"><Link href="/"><Home /> Back to VEXScouting</Link></Button>
+          <Button asChild size="lg" className="mt-6"><Link href="/"><Home /> Back to VEX Scouting</Link></Button>
         </>
       )}
     </Card>
