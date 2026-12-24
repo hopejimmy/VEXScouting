@@ -2,6 +2,7 @@ import { re } from './reClient.js';
 import { isScoredMatch, uniqueMatches } from './reData.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
+import { strengthDataChanged } from './strengthCache.js';
 import { ROBOTEVENTS_API_BASE as ROBOTEVENTS_BASE_URL } from '../config/robotevents.js';
 
 const math = create(all);
@@ -243,7 +244,8 @@ function scoredOnly(matches) {
  * (and its season) in events. Only teams that played a scored match get a row.
  * Saves nothing when no match was scored or the ratings cannot be solved
  * (too few matches to tell teams apart), so a half-known event never stores
- * zeros. Returns the number of teams stored.
+ * zeros. Returns the number of teams stored. Announces the change to the
+ * strength cache, unless everything a strength score uses was stored already.
  */
 export async function saveEventStats(pool, { sku, seasonId = null, start = null }, matches) {
     const scoredMatches = scoredOnly(matches).filter(m =>
@@ -280,10 +282,19 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
 
     // 4. Save: the event's rows are replaced, so teams from an earlier, partial
     // save (or zero rows the old ingest wrote for unplayed teams) do not stay.
+    const rows = teamList.map(team => {
+        const comp = computedStats[team] || { opr: 0, dpr: 0, ccwm: 0 };
+        const basic = basicStats[team];
+        const totalMatches = basic.wins + basic.losses + basic.ties;
+        return { team, comp, basic, winRate: totalMatches > 0 ? (basic.wins / totalMatches) : 0 };
+    });
+
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
-        await client.query('DELETE FROM team_event_stats WHERE sku = $1', [sku]);
+        const { rows: [oldEvent] } = await client.query('SELECT seasonid FROM events WHERE sku = $1', [sku]);
+        const { rows: oldRows } = await client.query(
+            'DELETE FROM team_event_stats WHERE sku = $1 RETURNING team_number, opr, ccwm, win_rate', [sku]);
         // Record the event with its season: performance scores only count
         // the events of the season asked for.
         await client.query(`
@@ -294,11 +305,7 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
                 start_date = COALESCE(EXCLUDED.start_date, events.start_date)
         `, [sku, seasonId, start]);
 
-        for (const team of teamList) {
-            const comp = computedStats[team] || { opr: 0, dpr: 0, ccwm: 0 };
-            const basic = basicStats[team];
-            const totalMatches = basic.wins + basic.losses + basic.ties;
-            const winRate = totalMatches > 0 ? (basic.wins / totalMatches) : 0;
+        for (const { team, comp, basic, winRate } of rows) {
             await client.query(`
                 INSERT INTO team_event_stats
                 (team_number, sku, opr, dpr, ccwm, win_rate, wins, losses, ties)
@@ -310,6 +317,18 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
             `, [team, sku, comp.opr, comp.dpr, comp.ccwm, winRate, basic.wins, basic.losses, basic.ties]);
         }
         await client.query('COMMIT');
+
+        const oldSeason = oldEvent?.seasonid ?? null;
+        const season = seasonId ?? oldSeason;
+        const oldByTeam = new Map(oldRows.map(r => [r.team_number, r]));
+        const sameRatings = oldRows.length === rows.length && rows.every(({ team, comp, winRate }) => {
+            const old = oldByTeam.get(team);
+            return old && old.opr === comp.opr && old.ccwm === comp.ccwm && old.win_rate === winRate;
+        });
+        if (!sameRatings || season !== oldSeason) {
+            if (season !== null) strengthDataChanged(season);
+            if (oldSeason !== null && oldSeason !== season) strengthDataChanged(oldSeason);
+        }
         return teamList.length;
     } catch (e) {
         await client.query('ROLLBACK');
@@ -449,13 +468,15 @@ export async function getTeamPerformance(pool, teamNumbers, seasonId) {
  * season: RE-V5RC-26-1135 was created in 2026 for the 2025-26 season.
  *
  * Returns the same shape as getTeamPerformance plus `ccwm` and `n`.
+ *
+ * The whole season is aggregated whatever teams are asked for; with
+ * `teamNumbers` null every team of the season is returned. Requests read that
+ * through the cache (strengthCache.js) instead of calling this.
  */
 const SHRINKAGE_K = 5;
 
 export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
-  if (teamNumbers.length === 0) return [];
-
-  const placeholders = teamNumbers.map((_, i) => `$${i + 3}`).join(',');
+  if (teamNumbers?.length === 0) return [];
 
   const query = `
     WITH season_events AS (
@@ -496,10 +517,10 @@ export async function getTeamPerformanceV2(pool, teamNumbers, seasonId) {
     FROM per_team_avg pta
     CROSS JOIN season_pop sp
     CROSS JOIN skills_pop skp
-    WHERE pta.team_number IN (${placeholders});
+    WHERE $3::text[] IS NULL OR pta.team_number = ANY($3);
   `;
 
-  const result = await pool.query(query, ['VRC', seasonId, ...teamNumbers]);
+  const result = await pool.query(query, ['VRC', seasonId, teamNumbers]);
 
   return result.rows.map(row => {
     const n = parseInt(row.n) || 0;
@@ -565,6 +586,7 @@ export async function backfillEventSeasons(pool, lookup, { batch = 50, logFn = c
     }
   }
   const result = { fromMirror: fromMirror.rowCount, fromApi, unknown: rows.length - fromApi };
+  if (fromMirror.rowCount || fromApi) strengthDataChanged();
   if (fromMirror.rowCount || rows.length) logFn(`[event-seasons] backfill ${JSON.stringify(result)}`);
   return result;
 }

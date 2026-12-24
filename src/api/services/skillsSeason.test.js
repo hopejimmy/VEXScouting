@@ -8,6 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import pg from 'pg';
+import { onStrengthDataChanged } from './strengthCache.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -205,6 +206,28 @@ test('re-sync prunes teams that dropped off; a failed or empty list prunes nothi
     [{ teamnumber: '1A', score: 155 }, { teamnumber: '9E', score: 130 }]);
 });
 
+test('a VRC skills sync announces that the strength of its season changed', { skip }, async () => {
+  await newSchema();
+  await insertNew('GONE1', 'VRC', 204, 9, 10);
+  await pool.query(`UPDATE skills_standings SET lastUpdated = now() - interval '1 day'`);
+  const lists = { 'High School': [record('1A', 1, 150)], 'Middle School': [record('2B', 1, 90)], Elementary: [record('9E', 1, 80)] };
+  fake.skills = { 204: lists, 203: lists };
+  const seasons = [];
+  const stop = onStrengthDataChanged(s => seasons.push(s));
+  try {
+    await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 203 });
+    assert.deepEqual(seasons, [], 'VEX IQ has no strength scores');
+    await mod.syncSeason(pool, { matchType: 'VRC', seasonId: 204 });
+    assert.deepEqual(seasons, [204, 204, 204], 'each grade list, and the removed teams');
+    seasons.length = 0;
+    fake.skills = { 204: { 'High School': 500, 'Middle School': [record('2B', 1, 95)] } };
+    await mod.syncSeason(pool, { matchType: 'VRC', seasonId: 204 });
+    assert.deepEqual(seasons, [204], 'only the list that was stored');
+  } finally {
+    stop();
+  }
+});
+
 test('syncSeason rejects unknown programs and bad season IDs', { skip }, async () => {
   await assert.rejects(mod.syncSeason(pool, { matchType: 'VEXU', seasonId: 198 }), /Unknown program/);
   await assert.rejects(mod.syncSeason(pool, { matchType: 'VRC', seasonId: 'abc' }), /Invalid season/);
@@ -378,6 +401,36 @@ test('queries: world ranks are per grade, so teams are listed grade by grade', {
     ['E2', 'Elementary School', 2],
     ['X1', null, null],
   ]);
+});
+
+test('search: the closest matches of each grade, with how many matched in all', { skip }, async () => {
+  await newSchema();
+  const HS = 'High School', MS = 'Middle School';
+  // 30 better ranked teams contain "7", then the ones that start with it, then the exact one
+  for (let i = 1; i <= 30; i++) await insertNew(`${100 + i}7A`, 'VRC', 204, i, 200, `Team ${i}`, HS);
+  await insertNew('7X', 'VRC', 204, 31, 90, 'Starts', HS);
+  await insertNew('7', 'VRC', 204, 32, 80, 'Exact', HS);
+  await insertNew('500Z', 'VRC', 204, 33, 70, '7', HS);                 // named exactly "7"
+  await insertNew('17M', 'VRC', 204, 1, 100, 'Middle', MS);
+  await insertNew('7OLD', 'VRC', 197, 5, 100, 'Old Only', HS);          // no rank this season
+  await insertNew('88B', 'VRC', 204, 34, 60, 'No match', HS);
+  const search = async (q, perGrade) => {
+    const { teams, counts } = await mod.queries.searchTopTeams(pool, { q, matchType: 'VRC', seasonId: 204, perGrade });
+    return { numbers: teams.map(t => t.teamNumber), teams, counts };
+  };
+
+  const top = await search('7', 4);
+  // Kept: exact number, exact name, starts with, best ranked of the rest; listed by rank as before
+  assert.deepEqual(top.numbers, ['1017A', '7X', '7', '500Z', '17M', '7OLD']);
+  assert.deepEqual(top.counts, { [HS]: 33, [MS]: 1, other: 1 });
+
+  // Under the cap: the same teams, fields and order as the full search
+  for (const q of ['7', '17', 'team 2', 'EXACT', 'zzz', '']) {
+    const all = await mod.queries.searchTeams(pool, { q, matchType: 'VRC', seasonId: 204 });
+    const capped = await search(q);
+    assert.deepEqual(capped.teams, all, `q=${q}`);
+    assert.equal(Object.values(capped.counts).reduce((a, b) => a + b, 0), all.length);
+  }
 });
 
 test('rankings: one grade, filtered, sorted and paged, with positions that search does not change', { skip }, async () => {

@@ -14,6 +14,7 @@
 // a single replica, so an in-memory lock is enough.
 import fetch from 'node-fetch';
 import { refreshSeasonId } from './seasonResolver.js';
+import { strengthDataChanged } from './strengthCache.js';
 import { ROBOTEVENTS_ORIGIN } from '../config/robotevents.js';
 
 // Programs whose standings we sync. The grade lists of each program together
@@ -221,6 +222,7 @@ export async function syncSeason(pool, { matchType, seasonId }, steps = []) {
     } else {
       try {
         await upsertStandings(pool, data, { matchType, seasonId, grade: gradeName(grade) });
+        if (matchType === 'VRC') strengthDataChanged(seasonId);   // strength counts skills
         step.status = 'done';
         step.records = data.length;
         records += data.length;
@@ -253,6 +255,7 @@ export async function syncSeason(pool, { matchType, seasonId }, steps = []) {
       [matchType, seasonId, syncStartedAt]
     );
     pruned = result.rowCount;
+    if (pruned && matchType === 'VRC') strengthDataChanged(seasonId);
     pruneStep.status = 'done';
     pruneStep.records = pruned;
     console.log(`[skills-sync] ${tag}: removed ${pruned} teams no longer on the standings`);
