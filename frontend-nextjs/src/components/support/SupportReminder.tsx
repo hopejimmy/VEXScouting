@@ -37,10 +37,9 @@ function ReminderTimer() {
   useEffect(() => {
     let since: number | null = null;   // counting from here; null while the page is hidden
 
-    const tick = () => {
+    /** Reads the stored count, adds the visible time from `from` (null: none), and shows or hides the banner. */
+    const update = (from: number | null) => {
       const now = Date.now();
-      const from = since;
-      since = document.visibilityState === 'visible' ? now : null;
       try {
         if (localStorage.getItem(SUPPORTED_KEY)) return setDue(false);
         const store = parseReminder(localStorage.getItem(REMINDER_KEY));
@@ -51,14 +50,23 @@ function ReminderTimer() {
       }
     };
 
+    const tick = () => {
+      const from = since;
+      since = document.visibilityState === 'visible' ? Date.now() : null;
+      update(from);
+    };
+    // Answered, or a gift made, in another tab. Only reads: counting here would
+    // write, wake the other tab, and the two would keep waking each other.
+    const onStorage = () => update(null);
+
     tick();
     const timer = window.setInterval(tick, TICK_MS);
     document.addEventListener('visibilitychange', tick);
-    window.addEventListener('storage', tick);   // answered, or a gift made, in another tab
+    window.addEventListener('storage', onStorage);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
-      window.removeEventListener('storage', tick);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
