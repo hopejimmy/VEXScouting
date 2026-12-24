@@ -13,7 +13,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, backfillEventStats, saveEventStats } from './services/analysis.js';
 import { analysisWorker } from './services/analysis-worker.js';
-import { publicLimiter, authLimiter, adminLimiter } from './middleware/rateLimiter.js';
+import { publicLimiter, authLimiter, adminLimiter, supportLimiter } from './middleware/rateLimiter.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
 import { ROBOTEVENTS_API_BASE } from './config/robotevents.js';
 import cron from 'node-cron';
@@ -30,11 +30,16 @@ import { createMirror } from './services/mirror.js';
 import { createLive, createLiveStore, LiveError } from './services/live.js';
 import { createEventExtras, maxAgeFor, ExtrasBusyError } from './services/eventExtras.js';
 import { parseSearch, searchEvents, searchKey, createSearchCache, SearchError, redactUrl } from './services/eventSearch.js';
+import Stripe from 'stripe';
+import { createSupport, SupportInputError } from './services/support.js';
 
 // Background sync of current-season events (services/eventSync.js); created
 // once the database pool exists. `mirror` reads from it (services/mirror.js).
 let eventSync = null;
 let mirror = null;
+// Voluntary support through Stripe (services/support.js); created once the
+// database pool exists.
+let support = null;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -117,6 +122,21 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+// Stripe's webhook needs the raw body to check its signature, so it is
+// registered before the JSON body parser.
+app.post('/api/support/webhook', express.raw({ type: 'application/json', limit: '1mb' }), async (req, res) => {
+  if (!support || !process.env.STRIPE_WEBHOOK_SECRET || !process.env.STRIPE_SECRET_KEY) {
+    return res.status(404).json({ error: 'Not found' });
+  }
+  try {
+    const result = await support.handleWebhook(req.body, req.get('stripe-signature'));
+    res.json({ received: true, recorded: result.recorded });
+  } catch (err) {
+    if (err instanceof SupportInputError) return res.status(400).json({ error: 'Invalid signature' });
+    console.error('[support] webhook failed:', err.message);
+    res.status(500).json({ error: 'Webhook processing failed' });
+  }
+});
 app.use(express.json());
 
 // Rate limiting
@@ -229,6 +249,22 @@ try {
   }
 } catch (error) {
   console.error('❌ Failed to create database pool:', error);
+}
+
+// Support (donations): offered only with SUPPORT_ON=on and a Stripe key.
+// The key's mode is logged, never the key.
+{
+  const key = process.env.STRIPE_SECRET_KEY;
+  support = createSupport({
+    pool,
+    stripe: key ? new Stripe(key, { maxNetworkRetries: 2, appInfo: { name: 'VEXScouting', url: 'https://www.vexscouting.ca' } }) : null,
+    enabled: process.env.SUPPORT_ON === 'on',
+    siteUrl: process.env.SUPPORT_SITE_URL || process.env.FRONTEND_URL || 'http://localhost:3001',
+    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+    portalUrl: process.env.STRIPE_PORTAL_URL || null,
+  });
+  const mode = !key ? 'no key' : key.startsWith('sk_live_') ? 'live' : key.startsWith('sk_test_') ? 'test' : 'unknown key type';
+  console.log(`[support] ${support.offered() ? 'on' : 'off'} (Stripe: ${mode}; webhook: ${process.env.STRIPE_WEBHOOK_SECRET ? 'set' : 'not set'})`);
 }
 
 // Global DB trace
@@ -682,6 +718,13 @@ async function initializeDatabase() {
       finalSkills: (ev) => extras.storeFinalSkills(ev),
     });
     await eventSync.ensureSchema();
+
+    // Recorded support payments (services/support.js)
+    try {
+      await support.ensureSchema();
+    } catch (err) {
+      console.warn(`[support] donations table unavailable: ${err.message}`);
+    }
 
     // Pages read team IDs, a team's events and awards, and event details from
     // the mirror once it is complete (services/mirror.js); EVENT_SYNC_READS=off
@@ -2557,6 +2600,39 @@ app.get('/', (req, res) => {
   });
 });
 
+// --- Support (donations) ---
+// Settings for the /support page; enabled is false until SUPPORT_ON=on.
+app.get('/api/support/config', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json(support.config());
+});
+
+// { amountCents, interval: 'once' | 'month' } → { url } of Stripe Checkout
+app.post('/api/support/checkout', supportLimiter, async (req, res) => {
+  if (!support.offered()) return res.status(404).json({ error: 'Support is not available' });
+  try {
+    res.json(await support.createCheckout(req.body));
+  } catch (err) {
+    if (err instanceof SupportInputError) return res.status(400).json({ error: err.message });
+    console.error('[support] checkout failed:', err.type || '', err.message);
+    res.status(502).json({ error: 'Could not start the payment. Please try again.' });
+  }
+});
+
+// The thank-you page's view of its Checkout Session (amount, one-time / monthly, paid)
+app.get('/api/support/session/:id', supportLimiter, async (req, res) => {
+  if (!support.canLookUp()) return res.status(404).json({ error: 'Support is not available' });
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json(await support.summary(req.params.id));
+  } catch (err) {
+    if (err instanceof SupportInputError) return res.status(400).json({ error: err.message });
+    if (err?.code === 'resource_missing') return res.status(404).json({ error: 'Session not found' });
+    console.error('[support] session lookup failed:', err.type || '', err.message);
+    res.status(502).json({ error: 'Could not look up the payment' });
+  }
+});
+
 // API info endpoint - Must be after all other /api routes to avoid conflicts
 app.get('/api', (req, res) => {
   res.json({
@@ -2567,6 +2643,7 @@ app.get('/api', (req, res) => {
       'GET /api/programs - Get competition programs',
       'GET /api/search - Search teams',
       'GET /api/rankings - World skills rankings by grade',
+      'GET /api/support/config, POST /api/support/checkout - Voluntary support (Stripe)',
       'GET /api/teams/:number - Get team details',
       'POST /api/auth/login - User login',
       'POST /api/logout - User logout',
@@ -2816,6 +2893,8 @@ app.get('/api/admin/database/schema', authenticateToken, requireRole('admin'), a
 
 // Error handling middleware
 app.use((err, req, res, next) => {
+  // A malformed JSON body is the client's mistake: 400, not a logged 500
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON body' });
   console.error(err.stack);
   res.status(500).json({ error: 'Something went wrong!' });
 });
