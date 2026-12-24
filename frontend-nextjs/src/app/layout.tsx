@@ -8,6 +8,7 @@ import { CompareProvider } from '@/contexts/CompareContext';
 import { ScoutingProvider } from '@/contexts/ScoutingContext';
 import { MyTeamProvider } from '@/contexts/MyTeamContext';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { SupportReminder } from '@/components/support/SupportReminder';
 
 const geist = Geist({
   variable: "--font-geist-sans",
@@ -46,6 +47,7 @@ export default function RootLayout({
               </CompareProvider>
             </FavoritesProvider>
           </AuthProvider>
+          <SupportReminder />
         </ReactQueryProvider>
       </body>
     </html>
