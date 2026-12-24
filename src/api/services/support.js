@@ -20,6 +20,8 @@ export const MAX_CENTS = 100_000;    // $1,000
 export const PRESETS = [100, 300, 500, 1000];
 export const INTERVALS = ['once', 'month'];
 export const PRODUCT_ID = 'vexscouting_support';
+// Shown on Stripe Checkout and receipts. Written like the rest of the site.
+export const PRODUCT_NAME = 'Support VEX Scouting';
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
 
 export class SupportInputError extends Error {
@@ -62,7 +64,7 @@ export function checkoutParams({ amountCents, interval }, siteUrl) {
       ...common,
       mode: 'subscription',
       line_items: [{ quantity: 1, price_data: { ...price, recurring: { interval: 'month' } } }],
-      subscription_data: { description: 'Support VEXScouting (monthly)', metadata, billing_mode: { type: 'flexible' } },
+      subscription_data: { description: `${PRODUCT_NAME} (monthly)`, metadata, billing_mode: { type: 'flexible' } },
     };
   }
   return {
@@ -70,7 +72,7 @@ export function checkoutParams({ amountCents, interval }, siteUrl) {
     mode: 'payment',
     submit_type: 'donate',
     line_items: [{ quantity: 1, price_data: price }],
-    payment_intent_data: { description: 'Support VEXScouting (one-time)', metadata },
+    payment_intent_data: { description: `${PRODUCT_NAME} (one-time)`, metadata },
   };
 }
 
@@ -134,7 +136,8 @@ export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, p
   let productReady = null;
 
   // The one product every gift uses: created when missing, re-activated when
-  // archived in the Dashboard (Stripe refuses inactive products in price_data).
+  // archived in the Dashboard (Stripe refuses inactive products in price_data),
+  // and renamed when its name differs from PRODUCT_NAME.
   async function ensureProduct() {
     productReady ??= (async () => {
       let product = null;
@@ -147,16 +150,17 @@ export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, p
         try {
           await stripe.products.create({
             id: PRODUCT_ID,
-            name: 'Support VEXScouting',
+            name: PRODUCT_NAME,
             description: 'Voluntary support for vexscouting.ca. Nothing is given in return.',
             metadata: { kind: 'support' },
           });
         } catch (err) {
           if (err?.code !== 'resource_already_exists') throw err;   // another instance made it
         }
-      } else if (product.active === false) {
-        log.warn?.(`[support] product ${PRODUCT_ID} was archived; re-activating it`);
-        await stripe.products.update(PRODUCT_ID, { active: true });
+      } else if (product.active === false || product.name !== PRODUCT_NAME) {
+        if (product.active === false) log.warn?.(`[support] product ${PRODUCT_ID} was archived; re-activating it`);
+        if (product.name !== PRODUCT_NAME) log.log?.(`[support] renaming product ${PRODUCT_ID} to "${PRODUCT_NAME}"`);
+        await stripe.products.update(PRODUCT_ID, { active: true, name: PRODUCT_NAME });
       }
     })().catch((err) => { productReady = null; throw err; });
     return productReady;
