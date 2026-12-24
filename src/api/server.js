@@ -12,6 +12,7 @@ import { dirname } from 'path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, backfillEventStats, saveEventStats } from './services/analysis.js';
+import { createStrengthCache, strengthDataChanged } from './services/strengthCache.js';
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter, supportLimiter } from './middleware/rateLimiter.js';
 import { getCurrentSeasonId } from './services/seasonResolver.js';
@@ -37,6 +38,8 @@ import { createSupport, SupportInputError } from './services/support.js';
 // once the database pool exists. `mirror` reads from it (services/mirror.js).
 let eventSync = null;
 let mirror = null;
+// VRC strength scores per season, computed again when their data changes
+const strengthCache = createStrengthCache({ compute: (seasonId) => getTeamPerformanceV2(pool, null, seasonId) });
 // Voluntary support through Stripe (services/support.js); created once the
 // database pool exists.
 let support = null;
@@ -1541,6 +1544,7 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
         }
 
         await client.query('COMMIT');
+        if (matchType === 'VRC') strengthDataChanged(seasonId);
 
         // matches memory storage now, so no file to unlink
 
@@ -1652,7 +1656,7 @@ app.get('/api/analysis/performance', async (req, res) => {
     // other program continues to use the legacy formula until they get their
     // own v2.
     const performanceData = matchType === 'VRC'
-      ? await getTeamPerformanceV2(pool, teamList, seasonId)
+      ? await strengthCache.get(teamList, seasonId)
       : await getTeamPerformance(pool, teamList, seasonId);
 
     // 3. Return results
@@ -2035,7 +2039,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     const seasonId = await resolveEventSkillsSeason(eventId, matchType, req.query.season);
     const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType, seasonId });
     const rankedBy = matchType === 'VRC' ? 'strength' : 'skills';
-    const perfRows = rankedBy === 'strength' ? await getTeamPerformanceV2(pool, teamNumbers, seasonId) : null;
+    const perfRows = rankedBy === 'strength' ? await strengthCache.get(teamNumbers, seasonId) : null;
 
     // Step 3: Ranking (VRC: every registered team, by strength; otherwise
     // teams with skills scores, by skills)
@@ -2843,6 +2847,7 @@ app.post('/api/admin/database/execute', authenticateToken, requireRole('admin'),
       const executionTime = Date.now() - startTime;
 
       await pool.query('COMMIT');
+      strengthDataChanged();   // the query may have changed any season's skills
 
       res.json({
         success: true,

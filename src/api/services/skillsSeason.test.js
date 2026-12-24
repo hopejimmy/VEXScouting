@@ -8,6 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import pg from 'pg';
+import { onStrengthDataChanged } from './strengthCache.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -203,6 +204,28 @@ test('re-sync prunes teams that dropped off; a failed or empty list prunes nothi
   assert.deepEqual(
     await rows('SELECT teamnumber, score FROM skills_standings ORDER BY teamnumber'),
     [{ teamnumber: '1A', score: 155 }, { teamnumber: '9E', score: 130 }]);
+});
+
+test('a VRC skills sync announces that the strength of its season changed', { skip }, async () => {
+  await newSchema();
+  await insertNew('GONE1', 'VRC', 204, 9, 10);
+  await pool.query(`UPDATE skills_standings SET lastUpdated = now() - interval '1 day'`);
+  const lists = { 'High School': [record('1A', 1, 150)], 'Middle School': [record('2B', 1, 90)], Elementary: [record('9E', 1, 80)] };
+  fake.skills = { 204: lists, 203: lists };
+  const seasons = [];
+  const stop = onStrengthDataChanged(s => seasons.push(s));
+  try {
+    await mod.syncSeason(pool, { matchType: 'VEXIQ', seasonId: 203 });
+    assert.deepEqual(seasons, [], 'VEX IQ has no strength scores');
+    await mod.syncSeason(pool, { matchType: 'VRC', seasonId: 204 });
+    assert.deepEqual(seasons, [204, 204, 204], 'each grade list, and the removed teams');
+    seasons.length = 0;
+    fake.skills = { 204: { 'High School': 500, 'Middle School': [record('2B', 1, 95)] } };
+    await mod.syncSeason(pool, { matchType: 'VRC', seasonId: 204 });
+    assert.deepEqual(seasons, [204], 'only the list that was stored');
+  } finally {
+    stop();
+  }
 });
 
 test('syncSeason rejects unknown programs and bad season IDs', { skip }, async () => {
