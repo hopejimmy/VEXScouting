@@ -53,6 +53,9 @@ export function checkoutParams({ amountCents, interval }, siteUrl) {
     cancel_url: `${site}/support?canceled=1`,
     metadata,
     adaptive_pricing: { enabled: true },
+    // Gifts are not digital goods: never use Managed Payments, even if the
+    // account turns it on by default (the session would be rejected).
+    managed_payments: { enabled: false },
   };
   if (interval === 'month') {
     return {

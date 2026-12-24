@@ -42,6 +42,7 @@ test('checkoutParams: one-time is a payment with the Donate button, our product,
   assert.deepEqual(p.adaptive_pricing, { enabled: true });
   assert.equal(p.payment_method_types, undefined, 'Stripe picks payment methods (Dashboard settings)');
   assert.equal(p.subscription_data, undefined);
+  assert.deepEqual(p.managed_payments, { enabled: false }, 'never Managed Payments');
 });
 
 test('checkoutParams: monthly is a subscription at the chosen amount, flexible billing, no Donate button', () => {
@@ -53,6 +54,7 @@ test('checkoutParams: monthly is a subscription at the chosen amount, flexible b
   assert.deepEqual(p.subscription_data.billing_mode, { type: 'flexible' });
   assert.equal(p.success_url, 'http://localhost:3001/support/thanks?session_id={CHECKOUT_SESSION_ID}');
   assert.equal(p.payment_intent_data, undefined);
+  assert.deepEqual(p.managed_payments, { enabled: false }, 'never Managed Payments');
 });
 
 // Event shapes trimmed from Stripe API 2026-12-16 test-mode objects
