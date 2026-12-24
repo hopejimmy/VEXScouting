@@ -263,7 +263,8 @@ try {
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
     portalUrl: process.env.STRIPE_PORTAL_URL || null,
   });
-  const mode = !key ? 'no key' : key.startsWith('sk_live_') ? 'live' : key.startsWith('sk_test_') ? 'test' : 'unknown key type';
+  // sk_ = secret key, rk_ = restricted key (recommended for live)
+  const mode = !key ? 'no key' : /^(sk|rk)_live_/.test(key) ? 'live' : /^(sk|rk)_test_/.test(key) ? 'test' : 'unknown key type';
   console.log(`[support] ${support.offered() ? 'on' : 'off'} (Stripe: ${mode}; webhook: ${process.env.STRIPE_WEBHOOK_SECRET ? 'set' : 'not set'})`);
 }
 
