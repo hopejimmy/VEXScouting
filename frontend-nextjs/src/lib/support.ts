@@ -42,11 +42,16 @@ export interface SupportSession {
 
 /**
  * A typed dollar amount → whole cents, or null when it isn't one.
- * Accepts "5", "5.5", "5.50", "$5", "C$5", "1,000" and spaces; not
- * negatives, more than two decimals, or anything else.
+ * English and French Canadian ways of writing it both work:
+ *   "5", "5.5", "5.50", "$5", "C$5", "1,000", "1,000.50"   (comma groups thousands)
+ *   "5,50", "5,50 $", "1 000", "1 000,50 $"               (comma is the decimal mark)
+ * Anything ambiguous or malformed ("1,0,0", "5.555", "-5") is not an amount.
  */
 export function parseDollars(text: string): number | null {
-  const t = text.trim().replace(/^c?\$\s*/i, '').replace(/,/g, '');
+  let t = text.trim().replace(/^c?\$\s*/i, '').replace(/\s*\$$/, '').trim();
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, '');                       // 1,000.50
+  else if (/^\d{1,3}([ \u00a0\u202f]\d{3})+(,\d{1,2})?$/.test(t)) t = t.replace(/[ \u00a0\u202f]/g, '').replace(',', '.');   // 1 000,50
+  else if (/^\d+,\d{1,2}$/.test(t)) t = t.replace(',', '.');                                    // 5,50
   if (!/^\d+(\.\d{1,2})?$/.test(t) && !/^\.\d{1,2}$/.test(t)) return null;
   const [whole, frac = ''] = t.split('.');
   const cents = Number(whole || '0') * 100 + Number(frac.padEnd(2, '0'));
@@ -90,7 +95,7 @@ export type AmountCheck = { ok: true; total: number } | { ok: false; message: st
 
 /** The gift (and top-up) against the backend's limits, with a message to show when it doesn't fit. */
 export function checkAmount(giftCents: number | null, coverFee: boolean, cfg: Pick<SupportConfig, 'minCents' | 'maxCents'>): AmountCheck {
-  if (giftCents === null) return { ok: false, message: 'Enter an amount, like 5 or 12.50.' };
+  if (giftCents === null || !Number.isInteger(giftCents)) return { ok: false, message: 'Enter an amount, like 5 or 12.50.' };
   if (giftCents < cfg.minCents) return { ok: false, message: `The smallest gift is ${formatCad(cfg.minCents)}.` };
   if (giftCents > cfg.maxCents) return { ok: false, message: `The largest gift here is ${formatCad(cfg.maxCents)}.` };
   const total = totalCents(giftCents, coverFee);

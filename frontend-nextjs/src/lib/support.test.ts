@@ -8,8 +8,11 @@ const CFG = { minCents: 100, maxCents: 100_000 };
 test('parseDollars: whole cents from what people type', () => {
   const cases: [string, number | null][] = [
     ['5', 500], ['5.5', 550], ['5.50', 550], ['  12.34 ', 1234], ['$5', 500], ['C$5', 500], ['c$ 7', 700],
-    ['1,000', 100000], ['1000.00', 100000], ['.5', 50], ['0', 0], ['007', 700],
-    ['', null], ['   ', null], ['-5', null], ['5.555', null], ['5.', null], ['abc', null], ['5e2', null], ['1 000', null], ['$', null],
+    ['1,000', 100000], ['1,000.50', 100050], ['1000.00', 100000], ['.5', 50], ['0', 0], ['007', 700],
+    // French Canadian: decimal comma, space thousands, trailing $
+    ['5,555', 555500 /* English thousands: over the limit, rejected by checkAmount */], ['5,50', 550], ['5,5', 550], ['1,00', 100], ['5,50 $', 550], ['5 $', 500], ['1 000', 100000], ['1 000,50 $', 100050], ['1\u00a0000', 100000],
+    ['', null], ['   ', null], ['-5', null], ['5.555', null], ['5.', null], ['abc', null], ['5e2', null], ['$', null],
+    ['1,0,0', null], ['1,000,50', null], ['10 00', null], ['1,000,000.5.5', null], ['5,50.25', null],
   ];
   for (const [text, cents] of cases) assert.equal(parseDollars(text), cents, JSON.stringify(text));
 });
@@ -53,6 +56,8 @@ test('checkAmount: limits, with and without the fee top-up', () => {
   assert.match((checkAmount(100_001, false, CFG) as { message: string }).message, /largest gift here is C\$1,000\./);
   assert.match((checkAmount(100_000, true, CFG) as { message: string }).message, /card fee added the total is over C\$1,000/);
   assert.equal(checkAmount(97_000, true, CFG).ok, true, 'just fits with the fee');
+  assert.equal(checkAmount(undefined as unknown as number, false, CFG).ok, false, 'no amount (e.g. no presets)');
+  assert.equal(checkAmount(5.5, false, CFG).ok, false, 'not whole cents');
 });
 
 test('intervalText', () => {

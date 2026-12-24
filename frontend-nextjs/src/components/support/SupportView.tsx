@@ -112,7 +112,7 @@ function GiftForm({ config }: { config: SupportConfig }) {
     <Card className="mt-6 p-5" data-testid="support-form">
       <fieldset>
         <legend className="font-semibold text-gray-900">How often</legend>
-        <div className="mt-2 grid grid-cols-2 gap-2" role="group" aria-label="How often">
+        <div className="mt-2 grid grid-cols-2 gap-2">
           {(['once', 'month'] as const).filter(i => config.intervals.includes(i)).map(i => (
             <button
               key={i}
@@ -131,7 +131,7 @@ function GiftForm({ config }: { config: SupportConfig }) {
 
       <fieldset className="mt-5">
         <legend className="font-semibold text-gray-900">Amount (Canadian dollars)</legend>
-        <div className="mt-2 grid grid-cols-4 gap-2" role="group" aria-label="Amount">
+        <div className="mt-2 grid grid-cols-4 gap-2">
           {config.presets.map(cents => {
             const on = choice.kind === 'preset' && choice.cents === cents;
             return (
@@ -173,7 +173,7 @@ function GiftForm({ config }: { config: SupportConfig }) {
       {gift !== null && gift > 0 && (
         <label className="mt-4 flex items-start gap-2 text-sm text-gray-700">
           <Checkbox checked={coverFee} onCheckedChange={v => setCoverFee(v === true)} data-testid="support-cover-fee" className="mt-0.5" />
-          <span>Add {formatCad(fee)} to cover the card fee, so all of your {formatCad(gift)} reaches VEXScouting.</span>
+          <span>Add {formatCad(fee)} to help cover the card fee, so more of your {formatCad(gift)} reaches VEXScouting.</span>
         </label>
       )}
 
@@ -196,6 +196,12 @@ function Confirm({ gift, total, interval, coverFee, onBack }: { gift: number; to
   const card = useRef<HTMLDivElement>(null);
   // On phones the form is taller than the screen: bring the confirmation into view
   useEffect(() => { card.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, []);
+  // The browser's Back button from Stripe can restore this page from its cache, still "busy"
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted) setBusy(false); };
+    window.addEventListener('pageshow', onShow);
+    return () => window.removeEventListener('pageshow', onShow);
+  }, []);
 
   const pay = async () => {
     setBusy(true);
