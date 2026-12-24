@@ -97,8 +97,9 @@ export function donationFromEvent(event) {
       return { stripeId: obj.id, kind: 'once', amount: obj.amount_total, currency: obj.currency, amountCad, paidAt: toTime(event.created) };
     }
     case 'invoice.paid': {
-      // API 2025+ puts the subscription under parent.subscription_details
-      const sub = obj.parent?.subscription_details;
+      // API 2025-03-31+ puts the subscription under parent.subscription_details;
+      // older webhook endpoint versions send invoice.subscription_details
+      const sub = obj.parent?.subscription_details ?? obj.subscription_details;
       if (!sub || !isSupport(sub.metadata) || !(obj.amount_paid > 0)) return null;
       return {
         stripeId: obj.id, kind: 'month', amount: obj.amount_paid, currency: obj.currency,
@@ -129,18 +130,30 @@ export function sessionSummary(cs) {
 export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, portalUrl = null, log = console }) {
   let productReady = null;
 
+  // The one product every gift uses: created when missing, re-activated when
+  // archived in the Dashboard (Stripe refuses inactive products in price_data).
   async function ensureProduct() {
     productReady ??= (async () => {
+      let product = null;
       try {
-        await stripe.products.retrieve(PRODUCT_ID);
+        product = await stripe.products.retrieve(PRODUCT_ID);
       } catch (err) {
         if (err?.code !== 'resource_missing') throw err;
-        await stripe.products.create({
-          id: PRODUCT_ID,
-          name: 'Support VEXScouting',
-          description: 'Voluntary support for vexscouting.ca. Nothing is given in return.',
-          metadata: { kind: 'support' },
-        });
+      }
+      if (!product) {
+        try {
+          await stripe.products.create({
+            id: PRODUCT_ID,
+            name: 'Support VEXScouting',
+            description: 'Voluntary support for vexscouting.ca. Nothing is given in return.',
+            metadata: { kind: 'support' },
+          });
+        } catch (err) {
+          if (err?.code !== 'resource_already_exists') throw err;   // another instance made it
+        }
+      } else if (product.active === false) {
+        log.warn?.(`[support] product ${PRODUCT_ID} was archived; re-activating it`);
+        await stripe.products.update(PRODUCT_ID, { active: true });
       }
     })().catch((err) => { productReady = null; throw err; });
     return productReady;
@@ -150,6 +163,9 @@ export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, p
 
   return {
     offered,
+    /** The thank-you lookup works whenever there is a key, so a donor who paid
+     *  just before support was switched off still sees their thank-you. */
+    canLookUp: () => Boolean(stripe),
 
     async ensureSchema() {
       await pool.query(`CREATE TABLE IF NOT EXISTS donations (
@@ -186,7 +202,10 @@ export function createSupport({ pool, stripe, enabled, siteUrl, webhookSecret, p
 
     async summary(sessionId) {
       if (!SESSION_ID.test(String(sessionId))) throw new SupportInputError('Invalid session id');
-      return sessionSummary(await stripe.checkout.sessions.retrieve(sessionId));
+      const cs = await stripe.checkout.sessions.retrieve(sessionId);
+      // Only our own support sessions (the account could be used for more later)
+      if (!isSupport(cs.metadata)) throw Object.assign(new Error('Session not found'), { code: 'resource_missing' });
+      return sessionSummary(cs);
     },
 
     /**

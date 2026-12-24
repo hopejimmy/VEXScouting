@@ -2621,7 +2621,7 @@ app.post('/api/support/checkout', supportLimiter, async (req, res) => {
 
 // The thank-you page's view of its Checkout Session (amount, one-time / monthly, paid)
 app.get('/api/support/session/:id', supportLimiter, async (req, res) => {
-  if (!support.offered()) return res.status(404).json({ error: 'Support is not available' });
+  if (!support.canLookUp()) return res.status(404).json({ error: 'Support is not available' });
   try {
     res.set('Cache-Control', 'no-store');
     res.json(await support.summary(req.params.id));

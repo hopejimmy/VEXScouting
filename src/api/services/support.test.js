@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import fs from 'node:fs';
 import Stripe from 'stripe';
 import {
   parseSupportRequest, checkoutParams, donationFromEvent, sessionSummary, createSupport,
@@ -114,13 +115,19 @@ test('donationFromEvent: $0, non-subscription and non-support invoices record no
   assert.equal(donationFromEvent(ev('invoice.payment_failed', invoice())), null);
 });
 
+test('donationFromEvent: invoices in a pre-2025-03-31 webhook API version (subscription_details at the top) still record', () => {
+  const old = invoice({ parent: undefined, subscription: 'sub_1', subscription_details: { metadata: { kind: 'support', interval: 'month' } } });
+  assert.equal(donationFromEvent(ev('invoice.paid', old))?.kind, 'month');
+  assert.equal(donationFromEvent(ev('invoice.paid', invoice({ parent: undefined, subscription_details: { metadata: {} } }))), null);
+});
+
 test('sessionSummary: only status, paid, interval and amount (no email or name)', () => {
   const cs = { ...session({ mode: 'subscription', amount_total: 300 }), customer_details: { email: 'x@example.com', name: 'X' } };
   assert.deepEqual(sessionSummary(cs), { status: 'complete', paid: true, interval: 'month', amount: 300, currency: 'cad' });
 });
 
 // A Stripe client whose API calls are recorded; webhooks are Stripe's real helper
-function fakeStripe({ productExists = true, failRetrieveOnce = false } = {}) {
+function fakeStripe({ productExists = true, productActive = true, failRetrieveOnce = false, createRace = false, sessionMeta = { kind: 'support', interval: 'once' } } = {}) {
   const calls = [];
   let failed = false;
   return {
@@ -131,14 +138,19 @@ function fakeStripe({ productExists = true, failRetrieveOnce = false } = {}) {
         calls.push(['products.retrieve', id]);
         if (failRetrieveOnce && !failed) { failed = true; throw Object.assign(new Error('timeout'), { type: 'StripeConnectionError' }); }
         if (!productExists) throw Object.assign(new Error('No such product'), { code: 'resource_missing' });
-        return { id };
+        return { id, active: productActive };
       },
-      async create(params) { calls.push(['products.create', params.id]); productExists = true; return { id: params.id }; },
+      async create(params) {
+        calls.push(['products.create', params.id]);
+        if (createRace) throw Object.assign(new Error('Product already exists'), { code: 'resource_already_exists' });
+        productExists = true; return { id: params.id };
+      },
+      async update(id, params) { calls.push(['products.update', id, params.active]); productActive = params.active; return { id, active: params.active }; },
     },
     checkout: {
       sessions: {
         async create(params) { calls.push(['sessions.create', params.mode, params.line_items[0].price_data.unit_amount]); return { id: 'cs_test_new', url: 'https://checkout.stripe.com/c/pay/cs_test_new' }; },
-        async retrieve(id) { calls.push(['sessions.retrieve', id]); return session({ id }); },
+        async retrieve(id) { calls.push(['sessions.retrieve', id]); return session({ id, metadata: sessionMeta }); },
       },
     },
   };
@@ -157,7 +169,7 @@ const fakePool = () => {
     },
   };
 };
-const quiet = { log() {} };
+const quiet = { log() {}, warn() {} };
 const make = (over = {}) => {
   const stripe = over.stripe ?? fakeStripe();
   const pool = over.pool ?? fakePool();
@@ -196,12 +208,39 @@ test('createCheckout: a failed product check is retried on the next gift', async
   assert.deepEqual(stripe.calls.map(c => c[0]), ['products.retrieve', 'products.retrieve', 'sessions.create']);
 });
 
+test('createCheckout: an archived product is re-activated; a product made by another instance at the same moment is fine', async () => {
+  const archived = fakeStripe({ productActive: false });
+  await make({ stripe: archived }).support.createCheckout({ amountCents: 500, interval: 'once' });
+  assert.deepEqual(archived.calls.map(c => c[0]), ['products.retrieve', 'products.update', 'sessions.create']);
+  assert.deepEqual(archived.calls[1], ['products.update', PRODUCT_ID, true]);
+  const race = fakeStripe({ productExists: false, createRace: true });
+  assert.ok(await make({ stripe: race }).support.createCheckout({ amountCents: 500, interval: 'once' }));
+  assert.deepEqual(race.calls.map(c => c[0]), ['products.retrieve', 'products.create', 'sessions.create']);
+});
+
 test('summary: rejects malformed session ids before asking Stripe', async () => {
   const { support, stripe } = make();
   await assert.rejects(support.summary('../../v1/customers'), SupportInputError);
   await assert.rejects(support.summary('cs_test_'), SupportInputError);
   assert.equal(stripe.calls.length, 0);
   assert.deepEqual(await support.summary('cs_test_a1B2c3D4e5F6'), { status: 'complete', paid: true, interval: 'once', amount: 500, currency: 'cad' });
+});
+
+test('summary: sessions that are not support gifts are "not found"; lookups work while support is switched off', async () => {
+  const { support } = make({ stripe: fakeStripe({ sessionMeta: { kind: 'shop' } }) });
+  await assert.rejects(support.summary('cs_test_a1B2c3D4e5F6'), (err) => err.code === 'resource_missing');
+  const off = make({ enabled: false }).support;
+  assert.equal(off.offered(), false);
+  assert.equal(off.canLookUp(), true, 'a donor who paid just before the switch still gets a thank-you');
+  assert.equal(createSupport({ pool: fakePool(), stripe: null, enabled: true, siteUrl: SITE }).canLookUp(), false);
+});
+
+test('server.js: the webhook route is registered before the JSON body parser (signatures need the raw body)', () => {
+  const src = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+  const webhook = src.indexOf("app.post('/api/support/webhook', express.raw(");
+  const json = src.indexOf('app.use(express.json())');
+  assert.ok(webhook > 0 && json > 0, 'both found');
+  assert.ok(webhook < json, 'webhook route must come first');
 });
 
 const signed = (event, secret = SECRET) => {
