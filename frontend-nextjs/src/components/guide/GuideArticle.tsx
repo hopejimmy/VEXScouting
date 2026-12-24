@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { Lightbulb, Sparkles, ArrowRight } from 'lucide-react';
 import { Header } from '@/components/navigation/Header';
 import { Footer } from '@/components/navigation/Footer';
+import { SUPPORT_PAGE_ON } from '@/lib/support';
 
 export interface GuideImage {
   src: string;
@@ -33,6 +34,18 @@ export interface Guide {
   faq: { q: string; a: React.ReactNode }[];
   other: { label: string; href: string };
 }
+
+/** Last "Good to know" entry in every guide, only when the support pages are on. */
+const SUPPORT_FAQ: Guide['faq'][number] = {
+  q: 'Is VEX Scouting free?',
+  a: (
+    <>
+      Yes, every feature is free for everyone; if the site helps your team, a parent or coach can{' '}
+      <Link href="/support" data-testid="guide-support" className="font-medium text-blue-600 hover:underline">support VEX Scouting</Link>{' '}
+      with a one-time or monthly gift to help pay for the servers and daily data updates.
+    </>
+  ),
+};
 
 function Shot({ image }: { image: GuideImage }) {
   return (
@@ -126,7 +139,7 @@ export function GuideArticle({ guide }: { guide: Guide }) {
         <section id="faq" className="mt-12 border-t border-gray-200 pt-10">
           <h2 className="text-2xl font-bold text-gray-900">Good to know</h2>
           <dl className="mt-6 space-y-5">
-            {guide.faq.map(f => (
+            {(SUPPORT_PAGE_ON ? [...guide.faq, SUPPORT_FAQ] : guide.faq).map(f => (
               <div key={f.q}>
                 <dt className="font-semibold text-gray-900">{f.q}</dt>
                 <dd className="mt-1 leading-relaxed text-gray-700">{f.a}</dd>

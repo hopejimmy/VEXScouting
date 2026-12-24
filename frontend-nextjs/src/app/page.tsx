@@ -14,6 +14,7 @@ import { useFavorites } from '@/contexts/FavoritesContext';
 import { useCompare } from '@/contexts/CompareContext';
 import { Header } from '@/components/navigation/Header';
 import { Footer } from '@/components/navigation/Footer';
+import { SupportCard } from '@/components/support/SupportCard';
 import Link from 'next/link';
 import { ProgramSeasonPicker } from '@/components/ProgramSeasonPicker';
 import { useProgramSeason } from '@/hooks/useProgramSeason';
@@ -326,6 +327,9 @@ function HomeContent() {
                 </div>
               </div>
             </Card>
+
+            {/* Support VEX Scouting (only when the support pages are on) */}
+            <SupportCard />
           </motion.div>
         )}
 

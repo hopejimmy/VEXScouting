@@ -1,4 +1,5 @@
 import { Trophy } from 'lucide-react';
+import { SUPPORT_PAGE_ON } from '@/lib/support';
 
 export function Footer() {
   const currentYear = new Date().getFullYear();
@@ -52,6 +53,13 @@ export function Footer() {
                   User Guide
                 </a>
               </li>
+              {SUPPORT_PAGE_ON && (
+                <li>
+                  <a href="/support" data-testid="footer-support" className="hover:text-blue-600 transition-colors">
+                    Support VEX Scouting
+                  </a>
+                </li>
+              )}
             </ul>
           </div>
 
