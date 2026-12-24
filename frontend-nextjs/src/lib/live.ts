@@ -20,6 +20,8 @@ export interface LiveMatch {
   field: string | null;
   scored?: boolean;
   alliances: LiveAlliance[];
+  /** 2, 3, ... for a number played again in a later session of a league (set by uniqueMatches) */
+  repeat?: number;
 }
 export interface LiveRanking {
   rank: number;
@@ -61,6 +63,7 @@ const POLL_JITTER = 10_000;
 const LATE_FROM = 5 * MIN;             // an event this late (or later) shows estimated times
 const LATE_MAX = 3 * 60 * MIN;         // later than this is a data problem, not a delay
 const SESSION_GAP = 3 * 60 * MIN;      // a longer gap in the schedule ends a session (overnight)
+const SESSION_APART = 12 * 60 * MIN;   // the same match number further apart is another session of a league
 
 const time = (s: string | null | undefined): number | null => {
   if (!s) return null;
@@ -78,24 +81,54 @@ export const isFinalRound = (m: LiveMatch) => !isPractice(m) && !isQualification
 /**
  * A match's stable key: round-instance-number. RobotEvents' match IDs are not
  * stable: some events get every match re-created (new IDs) with each result
- * upload, so IDs are only used within one answer.
+ * upload, so IDs are only used within one answer. A league's numbers start
+ * again at 1 every session: from the second match with the same number on, the
+ * key ends in -2, -3, ... (uniqueMatches sets `repeat`).
  */
-export const matchKey = (m: LiveMatch) => `${m.round}-${m.instance}-${m.matchnum}`;
+export const matchKey = (m: LiveMatch) => `${m.round}-${m.instance}-${m.matchnum}${m.repeat ? `-${m.repeat}` : ''}`;
+
+const baseKey = (m: LiveMatch) => `${m.round}-${m.instance}-${m.matchnum}`;
+const matchTime = (m: LiveMatch) => time(m.scheduled ?? m.started);
 
 /**
- * One copy per match key. RobotEvents pages large divisions (250 a page), so
+ * Whether two matches with the same number are copies of one match, rather than
+ * the same number in two sessions of a league. Copies have the same teams and
+ * about the same time; if a team was swapped in between, exactly the same time.
+ * (The backend's services/reData.js has the same rule: change both.)
+ */
+function sameMatch(a: LiveMatch, b: LiveMatch): boolean {
+  if (a.id === b.id) return true;
+  const ta = matchTime(a), tb = matchTime(b);
+  const x = matchTeams(a).sort().join(' '), y = matchTeams(b).sort().join(' ');
+  if (!x || !y || x === y) return ta == null || tb == null || Math.abs(ta - tb) < SESSION_APART;
+  return ta != null && ta === tb;
+}
+
+/**
+ * One copy per match. RobotEvents pages large divisions (250 a page), so
  * matches re-created between two page requests can arrive twice. Keeps the
- * scored copy, else the newer (higher ID) one; order is kept.
+ * scored copy, else the newer (higher ID) one; order is kept. A number played
+ * again in a later session of a league is another match: it stays, marked with
+ * `repeat` (2, 3, ... by time) so its key is its own.
  */
 export function uniqueMatches(ms: LiveMatch[]): LiveMatch[] {
-  const best = new Map<string, LiveMatch>();
+  const byKey = new Map<string, LiveMatch[]>();   // number -> the best copy of each match with it
+  let kept = 0;
   for (const x of ms) {
-    const k = matchKey(x), cur = best.get(k);
-    if (!cur || (isScored(x) && !isScored(cur)) || (isScored(x) === isScored(cur) && x.id > cur.id)) best.set(k, x);
+    const k = baseKey(x), found = byKey.get(k);
+    const i = found ? found.findIndex(o => sameMatch(o, x)) : -1;
+    if (i < 0) {
+      if (found) found.push(x); else byKey.set(k, [x]);
+      kept++;
+    } else if ((isScored(x) && !isScored(found![i])) || (isScored(x) === isScored(found![i]) && x.id > found![i].id)) found![i] = x;
   }
-  if (best.size === ms.length) return ms;
-  const keep = new Set(best.values());
-  return ms.filter(x => keep.has(x));
+  if (kept === ms.length && byKey.size === ms.length) return ms;
+  const keep = new Map<LiveMatch, LiveMatch>();
+  for (const found of byKey.values()) {
+    found.sort((a, b) => (matchTime(a) ?? Infinity) - (matchTime(b) ?? Infinity) || a.id - b.id)
+      .forEach((x, i) => keep.set(x, i ? { ...x, repeat: i + 1 } : x));
+  }
+  return ms.flatMap(x => keep.get(x) ?? []);
 }
 
 /** Upper-cased team numbers in a match (sitting teams too: they are on the alliance). */
@@ -412,6 +445,12 @@ export const defaultSegment = (stage: Stage): Segment => (stage === 'finals' || 
 /** "Sat" in the viewer's time zone, for blocks on different days. */
 export function weekday(t: number, locale?: string): string {
   return new Date(t).toLocaleDateString(locale, { weekday: 'short' });
+}
+
+/** The day of a schedule block: "Sat", or "Sat, Dec 5" when the schedule runs a week or longer (a league). */
+export function dayLabel(t: number, starts: readonly number[], locale?: string): string {
+  if (Math.max(...starts) - Math.min(...starts) < 6 * 24 * 60 * MIN) return weekday(t, locale);
+  return new Date(t).toLocaleDateString(locale, { weekday: 'short', month: 'short', day: 'numeric' });
 }
 
 /** The viewer's local date of a time (YYYY-MM-DD). */

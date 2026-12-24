@@ -481,6 +481,8 @@ async function initializeDatabase() {
         last_updated TIMESTAMP
       )
     `);
+    // STATS_VERSION its team ratings were calculated with (services/analysis.js)
+    await pool.query('ALTER TABLE events ADD COLUMN IF NOT EXISTS stats_version INTEGER');
 
     // Create team_event_stats table for performance metrics
     await pool.query(`

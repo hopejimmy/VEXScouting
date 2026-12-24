@@ -7,7 +7,8 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import { createStrengthCache, onStrengthDataChanged } from './strengthCache.js';
-import { getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, saveEventStats, backfillEventStats } from './analysis.js';
+import { getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, saveEventStats, backfillEventStats, STATS_VERSION } from './analysis.js';
+import { uniqueMatches } from './reData.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
 const skip = DB_URL ? false : 'TEST_DATABASE_URL not set';
@@ -21,7 +22,7 @@ before(async () => {
   }
   // Same columns as server.js / eventSync.js create
   await pool.query(`CREATE TABLE events (sku TEXT PRIMARY KEY, name TEXT, seasonId INTEGER,
-    start_date TIMESTAMP, processed BOOLEAN DEFAULT false, last_updated TIMESTAMP)`);
+    start_date TIMESTAMP, processed BOOLEAN DEFAULT false, last_updated TIMESTAMP, stats_version INTEGER)`);
   await pool.query(`CREATE TABLE team_event_stats (team_number TEXT, sku TEXT, opr FLOAT, dpr FLOAT,
     ccwm FLOAT, win_rate FLOAT, wins INTEGER, losses INTEGER, ties INTEGER, PRIMARY KEY (team_number, sku))`);
   await pool.query(`CREATE TABLE skills_standings (teamNumber TEXT, matchType TEXT, seasonId INTEGER, score INTEGER)`);
@@ -39,7 +40,7 @@ beforeEach(async () => {
 
 const OLD = 197, CUR = 204;
 async function event(sku, seasonId) {
-  await pool.query('INSERT INTO events (sku, seasonid, processed) VALUES ($1, $2, true)', [sku, seasonId]);
+  await pool.query('INSERT INTO events (sku, seasonid, processed, stats_version) VALUES ($1, $2, true, $3)', [sku, seasonId, STATS_VERSION]);
 }
 async function stat(team, sku, { ccwm, winRate, opr = ccwm }) {
   await pool.query(`INSERT INTO team_event_stats (team_number, sku, opr, dpr, ccwm, win_rate, wins, losses, ties)
@@ -137,6 +138,37 @@ const MATCHES = [
   match(4, ['1A', '5E'], 0, ['2B', '3C'], 0, false),   // not played yet
 ];
 
+// [session A or B + number, red teams, red score, blue teams, blue score]
+const C2C = `
+A1 62880D 11566C 58 1353W 11030B 8
+A2 1353T 11566B 38 59968X 62888X 16
+A3 11030A 76194B 32 76194A 62880E 104
+A4 62880B 62880C 60 62880A 88288A 18
+A5 11566D 62880E 40 62888X 62880D 58
+A6 1353W 76194A 36 62880C 11566B 100
+A7 11030B 59968X 18 62880B 11030A 22
+A8 62880A 76194B 87 1353T 11566D 34
+A9 88288A 11566C 128 76194A 59968X 8
+A10 11030B 1353T 20 62880E 62880C 72
+A11 62888X 62880B 69 11566C 76194B 29
+A12 11030A 11566B 18 62880A 62880D 87
+A13 88288A 11566D 58 1353W 62888X 0
+B1 59968S 59968X 14 1353T 1353F 62
+B2 11030B 88288A 70 11566C 62880B 10
+B3 1353W 11566B 14 62888X 76194B 82
+B4 59968K 11566D 14 11030A 62880A 92
+B5 62880C 76194A 145 59968X 1353F 18
+B6 88288A 11566D 70 11566B 59968S 18
+B7 11030A 1353T 27 11030B 76194B 20
+B8 11566C 62888X 59 76194A 59968K 19
+B9 62880B 62880A 38 1353W 62880C 40
+B10 11030B 62888X 36 11566D 59968X 52
+B11 1353T 62880B 56 11566B 76194A 30
+B12 1353W 1353F 26 88288A 59968K 160
+B13 76194B 59968S 62 62880A 11566C 44
+B14 62880C 11030A 101 62888X 88288A 117
+`;
+
 test('saveEventStats: ratings and records of the teams that played, with the event\'s season', { skip }, async () => {
   const n = await saveEventStats(pool, { sku: 'VE-V5-26-1', seasonId: CUR, start: '2026-12-01T00:00:00Z' }, MATCHES);
   assert.equal(n, 4, '5E has not played');
@@ -220,13 +252,52 @@ test('backfillEventStats: redoes ratings older than the results; leaves out even
   await add(1, 'RE-STALE');                 // rated mid-event, final results came after
   await add(2, 'RE-FRESH');                 // rated after its last results
   await add(3, 'RE-GONE', '404: gone');     // went 404 after a live results sync
-  await pool.query(`INSERT INTO events (sku, seasonid, processed, last_updated) VALUES
-    ('RE-STALE', $1, true, now() - interval '1 hour'), ('RE-FRESH', $1, true, now() + interval '1 minute')`, [CUR]);
+  await add(4, 'RE-OLD-RULE');              // rated after its last results, but by an older calculation
+  await pool.query(`INSERT INTO events (sku, seasonid, processed, last_updated, stats_version) VALUES
+    ('RE-STALE', $1, true, now() - interval '1 hour', $2), ('RE-FRESH', $1, true, now() + interval '1 minute', $2),
+    ('RE-OLD-RULE', $1, true, now() + interval '1 minute', NULL)`, [CUR, STATS_VERSION]);
 
   const asked = [];
   const result = await backfillEventStats(pool, async (eventId) => { asked.push(eventId); return MATCHES; }, { logFn: () => {} });
-  assert.deepEqual(asked, [1]);
-  assert.deepEqual(result, { events: 1, saved: 1, noStats: 0, failed: 0 });
+  assert.deepEqual(asked.sort(), [1, 4]);
+  assert.deepEqual(result, { events: 2, saved: 2, noStats: 0, failed: 0 });
+  assert.equal((await backfillEventStats(pool, async () => MATCHES, { logFn: () => {} })).events, 0, 'done once');
+});
+
+test('saveEventStats: a match RobotEvents left unscored counts when the first side has 0', { skip }, async () => {
+  // As MATCHES, but the first-listed side lost 0-100: 1A+2B=100, so with it the solve changes
+  const zero = { id: 5, scored: false, started: '2026-12-01T11:00:00Z',
+    alliances: [side('blue', 0, ['3C', '4D']), side('red', 100, ['1A', '2B'])] };
+  const ccwm = async (matches) => {
+    await saveEventStats(pool, { sku: 'VE-V5-26-4', seasonId: CUR }, matches);
+    return (await pool.query(`SELECT team_number, ccwm, wins + losses + ties AS played FROM team_event_stats
+      WHERE sku = 'VE-V5-26-4' ORDER BY 1`)).rows;
+  };
+  const left = await ccwm([...MATCHES.slice(0, 3), zero]);
+  assert.ok(left.every(r => r.played === 4));
+  assert.deepEqual(left, await ccwm([...MATCHES.slice(0, 3), { ...zero, scored: true }]), 'the scored flag makes no difference');
+  assert.notDeepEqual(left.map(r => r.ccwm), (await ccwm(MATCHES.slice(0, 3))).map(r => r.ccwm));
+});
+
+test('a league counts every session, though its match numbers start again (official scores of C2C Override League, 2026-12-04 and 12-18)', { skip }, async () => {
+  const list = C2C.trim().split('\n').map((line, i) => {
+    const [key, r1, r2, red, b1, b2, blue] = line.trim().split(/\s+/);
+    const n = Number(key.slice(1));
+    const day = key[0] === 'A' ? '2026-12-04' : '2026-12-18';
+    return { id: i + 1, round: 2, instance: 1, matchnum: n, scored: true,
+      scheduled: `${day}T${17 + Math.floor(n / 10)}:${String((n % 10) * 6).padStart(2, '0')}:00-05:00`,
+      alliances: [side('red', Number(red), [r1, r2]), side('blue', Number(blue), [b1, b2])] };
+  });
+  assert.equal(uniqueMatches(list).length, 27);
+  // Pages that overlapped: every match twice, with new IDs
+  const twice = [...list, ...list.map(m => ({ ...m, id: m.id + 1000 }))];
+  assert.equal(uniqueMatches(twice).length, 27);
+
+  await saveEventStats(pool, { sku: 'VE-V5-26-C2C', seasonId: CUR }, uniqueMatches(twice));
+  const rows = (await pool.query(`SELECT team_number, ccwm, wins, losses, ties FROM team_event_stats
+    WHERE sku = 'VE-V5-26-C2C' AND team_number IN ('1353T', '62880B', '62880D') ORDER BY 1`)).rows;
+  assert.deepEqual(rows.map(r => [r.team_number, r.ccwm, r.wins, r.losses]),
+    [['1353T', 21.62, 4, 2], ['62880B', -3.4, 4, 2], ['62880D', 41.01, 3, 0]]);
 });
 
 // ---- whole season and change announcements (for services/strengthCache.js) ------

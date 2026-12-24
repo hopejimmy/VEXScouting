@@ -58,6 +58,12 @@ export function sessionDates(e) {
 // 2: location.coordinates and league sessions.
 export const EVENT_SHAPE = 2;
 
+// Version of the rule that keeps one copy per match (uniqueMatches). The event
+// sync fetches a finished league again when its results were stored under an
+// older version (eventSync.js ensureSchema).
+// 2: keeps every session of a league (before, only the latest of each number).
+export const RESULTS_SHAPE = 2;
+
 export function slimEvent(e) {
   if (!e) return null;
   const coords = e.location ? coordinates(e.location.coordinates) : null;
@@ -87,24 +93,57 @@ export function isScoredMatch(m) {
 /**
  * A match's stable key: round-instance-number. RobotEvents match IDs are not
  * stable: at some events every match is re-created (new IDs) with each result
- * upload (seen at 64956, 2026-12-16).
+ * upload (seen at 64956, 2026-12-16). Not unique in a league: its numbers start
+ * again at 1 every session (see sameMatch).
  */
 export const matchKey = (m) => `${m.round}-${m.instance}-${m.matchnum}`;
 
+const SESSION_APART = 12 * HOUR;
+
+const matchTime = (m) => {
+  const t = Date.parse(m.scheduled ?? m.started);
+  return Number.isFinite(t) ? t : null;
+};
+const matchTeams = (m) => (m.alliances || [])
+  .flatMap(a => (a.teams || []).map(t => t.team?.name)).filter(Boolean).sort().join(' ');
+
 /**
- * One copy per match key. Big divisions come in pages of 250, so matches
+ * Whether two matches with the same key are copies of one match, rather than
+ * the same number in two sessions of a league. Copies have the same teams and
+ * about the same time; if a team was swapped in between, exactly the same time.
+ * (The frontend's lib/live.ts has the same rule: change both.)
+ */
+export function sameMatch(a, b) {
+  if (a.id != null && a.id === b.id) return true;
+  const ta = matchTime(a), tb = matchTime(b);
+  const x = matchTeams(a), y = matchTeams(b);
+  if (!x || !y || x === y) return ta == null || tb == null || Math.abs(ta - tb) < SESSION_APART;
+  return ta != null && ta === tb;
+}
+
+/**
+ * One copy per match. Big divisions come in pages of 250, so matches
  * re-created between two page requests can arrive twice (or not at all).
  * Keeps the scored copy, else the newer (higher ID) one; order is kept.
+ * Every session of a league keeps its matches, though their keys repeat.
  */
 export function uniqueMatches(matches) {
-  const best = new Map();
+  const byKey = new Map();   // key -> the best copy of each match with that key
+  let kept = 0;
   for (const m of matches) {
-    const k = matchKey(m), cur = best.get(k);
-    const s = isScoredMatch(m), cs = cur && isScoredMatch(cur);
-    if (!cur || (s && !cs) || (s === cs && m.id > cur.id)) best.set(k, m);
+    const k = matchKey(m);
+    const found = byKey.get(k);
+    const i = found ? found.findIndex(o => sameMatch(o, m)) : -1;
+    if (i < 0) {
+      if (found) found.push(m); else byKey.set(k, [m]);
+      kept++;
+      continue;
+    }
+    const s = isScoredMatch(m), cs = isScoredMatch(found[i]);
+    if ((s && !cs) || (s === cs && m.id > found[i].id)) found[i] = m;
   }
-  if (best.size === matches.length) return matches;
-  const keep = new Set(best.values());
+  if (kept === matches.length) return matches;
+  const keep = new Set([...byKey.values()].flat());
   return matches.filter(m => keep.has(m));
 }
 

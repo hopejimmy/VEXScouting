@@ -611,3 +611,40 @@ test('event awards come from the mirror without the API; an event not in the mir
   await sync.storeAwards(1001, [{ id: 9, title: 'Design Award', order: 2, qualifications: [], teamWinners: [{ team: { id: 10012, name: '1001b' } }] }]);
   assert.deepEqual((await extras.awards(EVENTS[204][0])).awards.map(a => [a.title, a.teams]), [['Design Award', ['1001B']]]);
 });
+
+test('finished leagues stored with one session per match number are fetched again, once', { skip }, async () => {
+  const { sync } = await setup();
+  await sync.tick();
+  const [shape] = await rows('SELECT results_shape FROM re_events WHERE id = 1001');
+  assert.equal(shape.results_shape, 2, 'the sync notes the version');
+
+  const add = (id, days, resultsAt, o = {}) => pool.query(`
+    INSERT INTO re_events (id, season_id, program, start_at, end_at, body, teams_synced_at, results_synced_at, awards_synced_at,
+        final_at, scored_matches, results_shape, last_error)
+    SELECT $1, season_id, program, end_at - make_interval(days => $2), end_at, jsonb_set(jsonb_set(body, '{id}', to_jsonb($1::int)), '{event_type}', to_jsonb($5::text)),
+        now(), $3::timestamptz, now(), now(), $4, $6, $7 FROM re_events WHERE id = 1001`,
+    [id, days, resultsAt, o.scored ?? 20, o.type ?? 'tournament', o.shape ?? null, o.error ?? null]);
+  await add(4001, 40, '2026-12-20T00:00:00Z');                       // a league, final sync under the old rule
+  await add(4002, 1, '2026-12-20T00:00:00Z', { type: 'League' });    // a short one, by its type
+  await add(4003, 40, '2026-12-10T00:00:00Z');                       // stored before the old rule existed
+  await add(4004, 1, '2026-12-20T00:00:00Z');                        // a tournament
+  await add(4005, 40, '2026-12-20T00:00:00Z', { shape: 2 });         // stored under the new rule
+  await add(4006, 40, '2026-12-20T00:00:00Z', { error: '404: gone' });
+  await add(4007, 40, '2026-12-20T00:00:00Z', { scored: 0 });        // no results: nothing was lost
+
+  await sync.ensureSchema();
+  const open = async () => (await rows('SELECT id FROM re_events WHERE id > 4000 AND final_at IS NULL ORDER BY id')).map(r => r.id);
+  assert.deepEqual(await open(), [4001, 4002]);
+  for (const id of [4001, 4002]) {
+    routes[`/events/${id}/teams`] = [];
+    routes[`/events/${id}/awards`] = [];
+    routes[`/events/${id}/divisions/1/rankings`] = [];
+    routes[`/events/${id}/divisions/1/matches`] = [];
+  }
+  calls.length = 0;
+  await sync.tick();
+  assert.ok(calls.includes('/events/4001/divisions/1/matches') && calls.includes('/events/4002/divisions/1/matches'));
+  assert.deepEqual(await open(), []);
+  await sync.ensureSchema();
+  assert.deepEqual(await open(), [], 'not again at the next start');
+});

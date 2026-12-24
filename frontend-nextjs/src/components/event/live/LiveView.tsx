@@ -16,7 +16,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useLiveDivision, willRetry, type LiveResult } from '@/hooks/useLiveDivision';
 import {
   ROUND, behind, byOrder, clock, estimatedStart, lateBy, scheduleDelay, skipped, matchKey, defaultSegment, isFinalRound, isPractice, isQualification, isScored, matchLabel, matchTeams,
-  localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, weekday,
+  localDay, matchesOf, nowAndNext, polls, qualProgress, quietFor, rankMap, rankMoves, roundName, stageOf, standings, timeBlocks, dayLabel,
   type LiveDivision, type LiveMatch, type Program, type Segment, type Stage,
 } from '@/lib/live';
 import { buildBracket } from '@/lib/bracket';
@@ -393,7 +393,8 @@ function Schedule({ matches, program, marks, myTeams }: {
     return true;
   }), [matches, practice, upcoming, onlyMine, query, mine]);
   const blocks = useMemo(() => timeBlocks(shown), [shown]);
-  const days = new Set(blocks.filter(b => b.start != null).map(b => localDay(b.start!)));
+  const starts = blocks.flatMap(b => (b.start != null ? [b.start] : []));
+  const days = new Set(starts.map(localDay));
 
   const chip = (on: boolean) => `rounded-full border px-3 py-1 text-sm font-medium ${on
     ? 'border-indigo-300 bg-indigo-50 text-indigo-700' : 'border-gray-300 bg-white text-gray-700 hover:border-gray-400'}`;
@@ -425,7 +426,7 @@ function Schedule({ matches, program, marks, myTeams }: {
                   {isOpen ? <ChevronDown className="h-4 w-4 text-gray-500" aria-hidden="true" /> : <ChevronRight className="h-4 w-4 text-gray-500" aria-hidden="true" />}
                   <span className="font-medium text-gray-900">
                     {b.start != null
-                      ? `${days.size > 1 ? `${weekday(b.start)} ` : ''}${clock(new Date(b.start).toISOString())} – ${clock(new Date(b.end ?? b.start).toISOString())}`
+                      ? `${days.size > 1 ? `${dayLabel(b.start, starts)} ` : ''}${clock(new Date(b.start).toISOString())} – ${clock(new Date(b.end ?? b.start).toISOString())}`
                       : 'Time not set'}
                   </span>
                   <span className="ml-auto text-gray-500">
