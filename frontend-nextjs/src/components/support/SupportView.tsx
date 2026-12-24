@@ -33,6 +33,9 @@ export function SupportPage() {
         <p className="mt-2 text-gray-600">
           VEX Scouting is free for every team, with no ads. If it helps your team, a small gift keeps it running and growing.
         </p>
+        <p className="mt-2 text-sm text-gray-600" data-testid="support-independent">
+          VEX Scouting is an independent website. It is not affiliated with, sponsored by, or endorsed by VEX Robotics.
+        </p>
         <Suspense fallback={<FormSkeleton />}>
           <SupportBody />
         </Suspense>
