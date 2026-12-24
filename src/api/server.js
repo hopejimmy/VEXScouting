@@ -12,6 +12,7 @@ import { dirname } from 'path';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { ensureTeamAnalysis, getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, backfillEventStats, saveEventStats } from './services/analysis.js';
+import { createStrengthCache, strengthDataChanged } from './services/strengthCache.js';
 import { analysisWorker } from './services/analysis-worker.js';
 import { publicLimiter, authLimiter, adminLimiter, supportLimiter } from './middleware/rateLimiter.js';
 import { aiCrawlerGuard } from './middleware/aiCrawlers.js';
@@ -38,6 +39,8 @@ import { createSupport, SupportInputError } from './services/support.js';
 // once the database pool exists. `mirror` reads from it (services/mirror.js).
 let eventSync = null;
 let mirror = null;
+// VRC strength scores per season, computed again when their data changes
+const strengthCache = createStrengthCache({ compute: (seasonId) => getTeamPerformanceV2(pool, null, seasonId) });
 // Voluntary support through Stripe (services/support.js); created once the
 // database pool exists.
 let support = null;
@@ -1544,6 +1547,7 @@ app.post('/api/upload', authenticateToken, requireRole('admin'), upload.single('
         }
 
         await client.query('COMMIT');
+        if (matchType === 'VRC') strengthDataChanged(seasonId);
 
         // matches memory storage now, so no file to unlink
 
@@ -1655,7 +1659,7 @@ app.get('/api/analysis/performance', async (req, res) => {
     // other program continues to use the legacy formula until they get their
     // own v2.
     const performanceData = matchType === 'VRC'
-      ? await getTeamPerformanceV2(pool, teamList, seasonId)
+      ? await strengthCache.get(teamList, seasonId)
       : await getTeamPerformance(pool, teamList, seasonId);
 
     // 3. Return results
@@ -1671,11 +1675,19 @@ app.get('/api/analysis/performance', async (req, res) => {
 app.get('/api/search', async (req, res) => {
   // Any team known in the program (any season) whose number or name matches;
   // stats from the requested (default: current) season, unranked teams last.
+  // At most the 100 closest matches of each grade; `total` and `counts` (by
+  // grade) say how many there are.
   const { q, matchType, season } = req.query;
   try {
-    const teams = await forSkillsPrograms(matchType, season, (mt, seasonId) =>
-      skillsQueries.searchTeams(pool, { q: q || '', matchType: mt, seasonId }));
-    res.json({ teams, total: teams.length });
+    const teams = [];
+    const counts = {};
+    await forSkillsPrograms(matchType, season, async (mt, seasonId) => {
+      const found = await skillsQueries.searchTopTeams(pool, { q: q || '', matchType: mt, seasonId });
+      teams.push(...found.teams);
+      for (const [grade, n] of Object.entries(found.counts)) counts[grade] = (counts[grade] || 0) + n;
+      return [];
+    });
+    res.json({ teams, total: Object.values(counts).reduce((a, b) => a + b, 0), counts });
   } catch (error) {
     console.error('Error searching teams:', error);
     res.status(500).json({ error: 'Error searching teams' });
@@ -2038,7 +2050,7 @@ app.get('/api/events/:eventId/rankings', async (req, res) => {
     const seasonId = await resolveEventSkillsSeason(eventId, matchType, req.query.season);
     const skillsRows = await skillsQueries.getEventSkills(pool, { teamNumbers, matchType, seasonId });
     const rankedBy = matchType === 'VRC' ? 'strength' : 'skills';
-    const perfRows = rankedBy === 'strength' ? await getTeamPerformanceV2(pool, teamNumbers, seasonId) : null;
+    const perfRows = rankedBy === 'strength' ? await strengthCache.get(teamNumbers, seasonId) : null;
 
     // Step 3: Ranking (VRC: every registered team, by strength; otherwise
     // teams with skills scores, by skills)
@@ -2846,6 +2858,7 @@ app.post('/api/admin/database/execute', authenticateToken, requireRole('admin'),
       const executionTime = Date.now() - startTime;
 
       await pool.query('COMMIT');
+      strengthDataChanged();   // the query may have changed any season's skills
 
       res.json({
         success: true,

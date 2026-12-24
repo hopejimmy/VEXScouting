@@ -337,7 +337,7 @@ VEXScouting/
 The backend provides the following REST API endpoints:
 
 ### Public Endpoints
-- `GET /api/search?q={query}&matchType={type}` - Search teams by number or name with optional competition type filter
+- `GET /api/search?q={query}&matchType={type}` - Search teams by number or name with optional competition type filter; returns at most the 100 closest matches per grade, plus how many matched in all
 - `GET /api/teams?matchType={type}` - Get all teams with optional competition type filter
 - `GET /api/teams/{teamNumber}` - Get detailed team information
 - `GET /api/teams/{teamNumber}/events?season={seasonId}` - Get team events for a specific season

@@ -6,6 +6,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { createStrengthCache, onStrengthDataChanged } from './strengthCache.js';
 import { getTeamPerformance, getTeamPerformanceV2, backfillEventSeasons, saveEventStats, backfillEventStats } from './analysis.js';
 
 const DB_URL = process.env.TEST_DATABASE_URL;
@@ -226,4 +227,72 @@ test('backfillEventStats: redoes ratings older than the results; leaves out even
   const result = await backfillEventStats(pool, async (eventId) => { asked.push(eventId); return MATCHES; }, { logFn: () => {} });
   assert.deepEqual(asked, [1]);
   assert.deepEqual(result, { events: 1, saved: 1, noStats: 0, failed: 0 });
+});
+
+// ---- whole season and change announcements (for services/strengthCache.js) ------
+/** Seasons announced as changed while `work` runs. */
+async function announced(work) {
+  const seasons = [];
+  const stop = onStrengthDataChanged(s => seasons.push(s));
+  try { await work(); } finally { stop(); }
+  return seasons;
+}
+
+test('the cached season gives exactly what asking the database for some teams gives', { skip }, async () => {
+  const random = (() => { let x = 7; return () => (x = (x * 16807) % 2147483647) / 2147483647; })();
+  const teams = Array.from({ length: 60 }, (_, i) => `${100 + i}${'ABC'[i % 3]}`);
+  for (const [sku, season] of [['E1', CUR], ['E2', CUR], ['E3', CUR], ['E4', OLD]]) {
+    await event(sku, season);
+    for (const t of teams) {
+      if (random() < 0.5) await stat(t, sku, { ccwm: Math.round(random() * 6000 - 2000) / 100, winRate: random(), opr: random() * 60 });
+    }
+  }
+  for (const t of teams) {
+    if (random() < 0.7) await pool.query('INSERT INTO skills_standings VALUES ($1, $2, $3, $4)', [t, 'VRC', CUR, Math.round(random() * 200)]);
+  }
+  await pool.query(`INSERT INTO skills_standings VALUES ('100A', 'VEXIQ', $1, 999)`, [CUR]);   // other program
+
+  const cache = createStrengthCache({ compute: (season) => getTeamPerformanceV2(pool, null, season) });
+  try {
+    for (const season of [CUR, OLD, 999]) {
+      for (const asked of [teams, teams.slice(5, 9), ['159C', '100A', 'NOPE', '100A'], ['NOPE'], []]) {
+        assert.deepEqual(await cache.get(asked, season), await getTeamPerformanceV2(pool, asked, season));
+      }
+    }
+  } finally {
+    cache.close();
+  }
+});
+
+test('saveEventStats announces its season, but not when the same results are stored again', { skip }, async () => {
+  const save = (matches, seasonId = CUR) => () => saveEventStats(pool, { sku: 'VE-V5-26-3', seasonId }, matches);
+  assert.deepEqual(await announced(save([MATCHES[3]])), [], 'nothing stored');
+  assert.deepEqual(await announced(save(MATCHES)), [CUR]);
+  assert.deepEqual(await announced(save(MATCHES)), [], 'same results');
+  assert.deepEqual(await announced(save(MATCHES, null)), [], 'same results, season not given: it is kept');
+
+  const corrected = [match(1, ['1A', '2B'], 75, ['3C', '4D'], 30), ...MATCHES.slice(1)];
+  assert.deepEqual(await announced(save(corrected)), [CUR], 'a corrected score');
+  assert.deepEqual(await announced(save(corrected, OLD)), [OLD, CUR], 'moved to another season: both change');
+
+  await stat('9Z', 'VE-V5-26-3', { ccwm: 0, winRate: 0 });
+  assert.deepEqual(await announced(save(corrected, OLD)), [OLD], 'a team that did not play is removed');
+});
+
+test('saveEventStats announces after the commit, and not at all when it fails', { skip }, async () => {
+  let seen = null;
+  const stop = onStrengthDataChanged(() => { seen = pool.query('SELECT COUNT(*)::int n FROM team_event_stats'); });
+  await saveEventStats(pool, { sku: 'VE-V5-26-4', seasonId: CUR }, MATCHES);
+  stop();
+  assert.equal((await seen).rows[0].n, 4, 'another connection sees the new rows');
+  assert.deepEqual(await announced(() =>
+    assert.rejects(saveEventStats(pool, { sku: 'VE-V5-26-5', seasonId: 'not a season' }, MATCHES))), []);
+});
+
+test('backfillEventSeasons announces a change only when an event got its season', { skip }, async () => {
+  await event('RE-X', null);
+  const run = (lookup) => () => backfillEventSeasons(pool, lookup, { logFn: () => {} });
+  assert.deepEqual(await announced(run(async () => [])), []);
+  assert.deepEqual(await announced(run(async () => [{ sku: 'RE-X', season: { id: OLD } }])), [null]);
+  assert.deepEqual(await announced(run(async () => [])), []);
 });
