@@ -17,8 +17,8 @@ export function SupportCard() {
             <Heart className="h-5 w-5 text-rose-500" aria-hidden /> Support VEX Scouting
           </h4>
           <p className="mt-1 text-sm leading-relaxed text-gray-600">
-            VEX Scouting is free for every team, with no ads. If it helps your team, a one-time or monthly gift
-            from C$1 keeps it running.
+            VEX Scouting is free for every team, with no ads. If it helps your team, a parent or coach can give
+            a one-time or monthly gift from C$1 to keep it running.
           </p>
           <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-gray-500">
             <li className="flex items-center gap-1"><Server className="h-3.5 w-3.5" aria-hidden /> Servers</li>
