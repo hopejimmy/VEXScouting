@@ -169,6 +169,80 @@ B13 76194B 59968S 62 62880A 11566C 44
 B14 62880C 11030A 101 62888X 88288A 117
 `;
 
+const practice = (...args) => ({ ...match(...args), name: 'Practice #1', round: 1, instance: 1, matchnum: 1 });
+
+test('practice matches do not count in ratings or records, and a team that only practised has no row', { skip }, async () => {
+  const real = MATCHES.map(m => ({ ...m, round: 2 }));
+  await saveEventStats(pool, { sku: 'E-REAL', seasonId: CUR }, real);
+  const n = await saveEventStats(pool, { sku: 'E-WITH-PRACTICE', seasonId: CUR },
+    [practice(11, ['4D', '6F'], 200, ['1A', '2B'], 0), ...real, practice(12, ['4D', '6F'], 0, ['1A', '3C'], 90, false)]);
+  assert.equal(n, 4, '6F only practised');
+  const rows = async (sku) => (await pool.query(
+    'SELECT team_number, opr, dpr, ccwm, win_rate, wins, losses, ties FROM team_event_stats WHERE sku = $1 ORDER BY team_number', [sku])).rows;
+  assert.deepEqual(await rows('E-WITH-PRACTICE'), await rows('E-REAL'));
+});
+
+test('ratings an earlier version made with practice matches go away when none can be made without them', { skip }, async () => {
+  const PRACTICES = MATCHES.slice(0, 3).map(m => ({ ...m, round: 1 }));
+  const stats = async (sku) => (await pool.query('SELECT COUNT(*)::int n FROM team_event_stats WHERE sku = $1', [sku])).rows[0].n;
+  const events = [];
+  const stop = onStrengthDataChanged(s => events.push(s));
+  try {
+    for (const [sku, matches] of [
+      ['E-ONLY', PRACTICES],                                             // only practice
+      ['E-UNSOLVABLE', [...PRACTICES, { ...MATCHES[0], round: 2 }]],     // one real match: teams cannot be told apart
+    ]) {
+      const save = () => saveEventStats(pool, { sku, seasonId: CUR }, matches);
+      assert.equal(await save(), 0);
+      assert.equal((await pool.query('SELECT COUNT(*)::int n FROM events WHERE sku = $1', [sku])).rows[0].n, 0, 'unknown event: nothing stored');
+
+      await event(sku, CUR);
+      await stat('1A', sku, { ccwm: 40, winRate: 1 });
+      events.length = 0;
+      assert.equal(await save(), 0);
+      assert.equal(await stats(sku), 1, 'this version made them: kept');
+      assert.deepEqual(events, []);
+
+      await pool.query('UPDATE events SET stats_version = 2 WHERE sku = $1', [sku]);
+      assert.equal(await save(), 0);
+      assert.equal(await stats(sku), 0, 'made with practice: gone');
+      assert.deepEqual(events, [CUR], 'the strength cache is told');
+      const [e] = (await pool.query('SELECT stats_version, processed, seasonid FROM events WHERE sku = $1', [sku])).rows;
+      assert.deepEqual([e.stats_version, e.processed, e.seasonid], [STATS_VERSION, true, CUR]);
+    }
+
+    // Without practice matches, ratings that cannot be made again are left alone
+    await event('E-EMPTY', CUR);
+    await stat('1A', 'E-EMPTY', { ccwm: 40, winRate: 1 });
+    await pool.query("UPDATE events SET stats_version = 2 WHERE sku = 'E-EMPTY'");
+    assert.equal(await saveEventStats(pool, { sku: 'E-EMPTY', seasonId: CUR }, []), 0);
+    assert.equal(await stats('E-EMPTY'), 1);
+  } finally {
+    stop?.();
+  }
+});
+
+test('backfillEventStats: ratings made with practice matches are redone once, without them', { skip }, async () => {
+  const start = '2026-12-05T00:00:00Z';
+  for (const [id, sku] of [[1, 'E-1'], [2, 'E-2']]) {
+    await pool.query(`INSERT INTO re_events (id, season_id, program, start_at, body, results_synced_at, final_at)
+      VALUES ($1, $2, 'VRC', $3, $4, now(), now())`,
+      [id, CUR, start, JSON.stringify({ id, sku, season: { id: CUR }, start, divisions: [{ id: 1 }] })]);
+    await pool.query(`INSERT INTO events (sku, seasonid, processed, last_updated, stats_version)
+      VALUES ($1, $2, true, now() + interval '1 minute', 2)`, [sku, CUR]);
+    await stat('6F', sku, { ccwm: 100, winRate: 1 });
+  }
+  const stored = {
+    1: [practice(11, ['4D', '6F'], 200, ['1A', '2B'], 0), ...MATCHES.map(m => ({ ...m, round: 2 }))],
+    2: [practice(11, ['4D', '6F'], 200, ['1A', '2B'], 0)],
+  };
+  const run = () => backfillEventStats(pool, async (id) => stored[id], { logFn: () => {} });
+  assert.deepEqual(await run(), { events: 2, saved: 1, noStats: 1, failed: 0 });
+  const { rows } = await pool.query('SELECT sku, team_number FROM team_event_stats ORDER BY 1, 2');
+  assert.deepEqual(rows.map(r => `${r.sku} ${r.team_number}`), ['E-1 1A', 'E-1 2B', 'E-1 3C', 'E-1 4D']);
+  assert.equal((await run()).events, 0, 'once');
+});
+
 test('saveEventStats: ratings and records of the teams that played, with the event\'s season', { skip }, async () => {
   const n = await saveEventStats(pool, { sku: 'VE-V5-26-1', seasonId: CUR, start: '2026-12-01T00:00:00Z' }, MATCHES);
   assert.equal(n, 4, '5E has not played');

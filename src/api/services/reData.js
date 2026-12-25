@@ -90,6 +90,9 @@ export function isScoredMatch(m) {
   return !!m && (m.scored === true || (m.alliances || []).some(a => a.score > 0));
 }
 
+/** RobotEvents round 1: practice matches (named "Practice #3"). */
+export const isPractice = (m) => m.round === 1;
+
 /**
  * A match's stable key: round-instance-number. RobotEvents match IDs are not
  * stable: at some events every match is re-created (new IDs) with each result
