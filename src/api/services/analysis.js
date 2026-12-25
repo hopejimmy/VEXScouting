@@ -1,5 +1,5 @@
 import { re } from './reClient.js';
-import { isScoredMatch, uniqueMatches } from './reData.js';
+import { isPractice, isScoredMatch, uniqueMatches } from './reData.js';
 import { create, all } from 'mathjs';
 import { applyShrinkage, computeStrength, tierOf } from './perfScore.js';
 import { strengthDataChanged } from './strengthCache.js';
@@ -242,21 +242,52 @@ function scoredOnly(matches) {
 // older one are redone at the next start (backfillEventStats).
 // 2: matches with a side at 0 count in OPR/DPR/CCWM too (they were left out
 //    when RobotEvents left them `scored: false`).
-export const STATS_VERSION = 2;
+// 3: practice matches no longer count.
+export const STATS_VERSION = 3;
+
+/**
+ * An event with scored practice matches has no ratings without them. Ratings
+ * an earlier version stored were made with practice matches: drop them. Ones of
+ * this version stay (e.g. a late team's first match can leave the ratings
+ * unsolvable for a while).
+ */
+async function dropPracticeRatings(pool, sku) {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        const { rows: [old] } = await client.query(`
+            UPDATE events SET stats_version = $2, last_updated = CURRENT_TIMESTAMP
+            WHERE sku = $1 AND COALESCE(stats_version, 1) < $2 RETURNING seasonid`, [sku, STATS_VERSION]);
+        const dropped = old ? (await client.query('DELETE FROM team_event_stats WHERE sku = $1', [sku])).rowCount : 0;
+        await client.query('COMMIT');
+        if (dropped && old.seasonid !== null) strengthDataChanged(old.seasonid);
+    } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+    } finally {
+        client.release();
+    }
+}
 
 /**
  * Compute a VRC event's per-team OPR/DPR/CCWM and win/loss/tie from its
  * matches (all divisions) and store them in team_event_stats, with the event
- * (and its season) in events. Only teams that played a scored match get a row.
+ * (and its season) in events. Practice matches are left out: only teams that
+ * played another scored match get a row.
  * Saves nothing when no match was scored or the ratings cannot be solved
  * (too few matches to tell teams apart), so a half-known event never stores
  * zeros. Returns the number of teams stored. Announces the change to the
  * strength cache, unless everything a strength score uses was stored already.
  */
 export async function saveEventStats(pool, { sku, seasonId = null, start = null }, matches) {
-    const scoredMatches = scoredOnly(matches).filter(m =>
+    const scored = scoredOnly(matches).filter(m =>
         m.alliances.every(a => (a.teams || []).every(t => t.team?.name)));
-    if (scoredMatches.length === 0) return 0;
+    const scoredMatches = scored.filter(m => !isPractice(m));
+    const noRatings = async () => {
+        if (scoredMatches.length < scored.length) await dropPracticeRatings(pool, sku);
+        return 0;
+    };
+    if (scoredMatches.length === 0) return noRatings();
 
     // 1. Teams that played
     const teamSet = new Set();
@@ -265,7 +296,7 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
 
     // 2. Advanced stats (OPR/DPR/CCWM)
     const computedStats = calculateEventStats(scoredMatches, teamList);
-    if (Object.keys(computedStats).length === 0) return 0;
+    if (Object.keys(computedStats).length === 0) return noRatings();
 
     // 3. Basic stats (win/loss/tie)
     const basicStats = {};

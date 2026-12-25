@@ -196,9 +196,9 @@ const guide: Guide = {
         <>
           <p>Every team with processed match results gets a <b>strength score from 0 to 100</b>, made of:</p>
           <ul className="list-disc space-y-1 pl-6">
-            <li><b>50% CCWM</b> (Calculated Contribution to Winning Margin): how many points a team adds to its alliance&apos;s winning margin, worked out from all its matches.</li>
+            <li><b>50% CCWM</b> (Calculated Contribution to Winning Margin): how many points a team adds to its alliance&apos;s winning margin, worked out from all its matches except practice.</li>
             <li><b>25% skills</b>: the team&apos;s best combined skills score.</li>
-            <li><b>25% win rate</b> across its matches this season.</li>
+            <li><b>25% win rate</b> across its matches this season, practice not counted.</li>
           </ul>
           <p>
             Each part is compared with the best teams of the season, so the score is relative: very few teams are near the top in all three at once.

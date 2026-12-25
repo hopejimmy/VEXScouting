@@ -55,7 +55,7 @@
 // The backend runs one replica, so in-memory state is enough.
 import { createHash } from 'crypto';
 import { gzipSync, gunzipSync } from 'zlib';
-import { reData as defaultData, eventPhase, isScoredMatch, matchKey, uniqueMatches } from './reData.js';
+import { reData as defaultData, eventPhase, isPractice, isScoredMatch, matchKey, uniqueMatches } from './reData.js';
 
 export { matchKey, uniqueMatches };
 import { MINUTE } from './reClient.js';
@@ -81,7 +81,6 @@ const RESTORE_WITHIN = '30 minutes';       // saved (or re-stamped) this recentl
 const SAVED_KEEP = '1 day';                // older saved copies are deleted
 export const RECENT_FOR_SYNC = 5 * MINUTE; // the background sync reuses copies this fresh
 const PAGE_SIZE = 250;
-const PRACTICE = 1;
 const QUALIFICATION = 2;
 const TIER_ORDER = { hot: 0, warm: 1, cold: 2, done: 3 };
 
@@ -148,7 +147,7 @@ export function classify(ev, matches, { now, changedAt = null }) {
   if (phase === 'upcoming') return 'cold';
   const eventDay = isEventDay(ev, now);
   if (!matches.length) return eventDay ? 'warm' : 'cold';   // the schedule may come out any minute
-  const played = matches.filter(m => m.round !== PRACTICE);
+  const played = matches.filter(m => !isPractice(m));
   const lastDay = (ev.end || ev.start || '').slice(0, 10);
   if (played.length && played.every(isScoredMatch) && eventLocalDate(ev, now) > lastDay) return 'done';
   if (eventDay && changedAt != null && now - changedAt < HOT_RESULT_WINDOW) return 'hot';
