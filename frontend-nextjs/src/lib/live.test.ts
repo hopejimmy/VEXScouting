@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ROUND, playingTeams, isScored, matchTeams, matchLabel, roundName, byOrder, stageOf, qualProgress, nowAndNext, matchesOf,
-  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, defaultSegment, winner, localDay,
+  timeBlocks, standings, rankMap, rankMoves, quietFor, polls, pollGap, retryDelay, retryable, skipped, uniqueMatches, matchKey, dayLabel, defaultSegment, winner, localDay,
   scheduleDelay, estimatedStart, lateBy, behind,
   type LiveMatch, type LiveRanking,
 } from './live.ts';
@@ -43,6 +43,27 @@ test('uniqueMatches: one copy per round-instance-number (re-created between page
   const aScored = { ...m(Q, 1, { at: 0, red: 10, blue: 4 }), id: 1 };
   assert.deepEqual(uniqueMatches([aScored, b, aNew]).map(x => x.id), [1, b.id], 'scored copy beats a newer unscored one');
   assert.equal(uniqueMatches([a, m(Q, 1, { instance: 2 })]).length, 2, 'instance is part of the key');
+});
+
+test('uniqueMatches: every session of a league stays, each match with its own key', () => {
+  const day = 24 * 60, other = { redTeams: ['1A', '3A'], blueTeams: ['2A', '5A'] };
+  const s1 = m(Q, 1, { at: 0, red: 30, blue: 20 });
+  const s2 = m(Q, 1, { at: 14 * day, red: 10, blue: 40, ...other });
+  const s3 = m(Q, 1, { at: 40 * day });   // same teams as the first session, not played yet
+  const list = uniqueMatches([s3, s2, s1, { ...s2, id: s2.id + 500 }]);
+  assert.deepEqual(list.map(x => x.id), [s3.id, s1.id, s2.id + 500], 'order kept, the older copy dropped');
+  assert.deepEqual(list.map(matchKey), ['2-1-1-3', '2-1-1', '2-1-1-2'], 'numbered by time; the first keeps the plain key');
+  assert.deepEqual(uniqueMatches(list).map(matchKey), ['2-1-1-3', '2-1-1', '2-1-1-2'], 'same again');
+  assert.deepEqual(qualProgress(list).played, 2);
+  // Two sessions on one day, and matches without times, are told apart by their teams
+  assert.equal(uniqueMatches([s1, m(Q, 1, { at: 5 * 60, ...other })]).length, 2);
+  assert.equal(uniqueMatches([m(Q, 1), m(Q, 1, other)]).length, 2);
+});
+
+test('dayLabel: the weekday, with the date when the schedule runs a week or longer', () => {
+  const t = Date.parse('2026-12-04T12:00:00'), day = 24 * 60 * 60_000;
+  assert.equal(dayLabel(t, [t, t + day], 'en-US'), 'Fri');
+  assert.equal(dayLabel(t, [t, t + 14 * day], 'en-US'), 'Fri, Dec 4');
 });
 
 test('isScored: scored flag, or any score above 0 (VEX IQ leaves scored false)', () => {

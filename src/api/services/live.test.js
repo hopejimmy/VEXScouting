@@ -103,6 +103,25 @@ test('match IDs re-created by RobotEvents: fingerprint unchanged; duplicates fro
   assert.deepEqual(uniqueMatches([base[2], { ...base[2], id: 1003 }]).map(m => m.id), [1003], 'else the newer one');
 });
 
+test('a league: the same number in another session is another match, not a copy', () => {
+  const q = (id, scheduled, red, blue, teams, o = {}) => ({ ...match(1, red, blue, o), id, matchnum: 1, scheduled,
+    alliances: [{ color: 'red', score: red ?? 0, teams: teams.slice(0, 2).map(name => ({ team: { id: 1, name } })) },
+      { color: 'blue', score: blue ?? 0, teams: teams.slice(2).map(name => ({ team: { id: 1, name } })) }] });
+  const ids = (...ms) => uniqueMatches(ms).map(m => m.id);
+  const A = ['1A', '2B', '3C', '4D'], B = ['1A', '3C', '2B', '5E'];
+  const nov = q(1, '2026-11-05T18:00:00-05:00', 30, 20, A);
+  const dec = q(2, '2026-12-03T18:00:00-05:00', 10, 40, B);
+  const jan = q(3, '2027-01-07T18:00:00-05:00', null, null, A);
+  assert.deepEqual(ids(nov, dec, jan), [1, 2, 3], 'three sessions, the last not played');
+  assert.deepEqual(ids(nov, dec, { ...nov, id: 101 }, { ...dec, id: 102 }), [101, 102], 'copies in each session still dropped');
+  assert.deepEqual(ids(nov, q(4, '2026-11-05T13:00:00-05:00', 9, 8, B)), [1, 4], 'two sessions on one day');
+  assert.deepEqual(ids(nov, q(5, '2026-11-05T18:20:00-05:00', 30, 20, A)), [5], 'a copy with its time moved');
+  assert.deepEqual(ids(nov, q(6, nov.scheduled, 30, 20, B)), [6], 'a copy with a team swapped');
+  assert.deepEqual(ids(q(7, null, 30, 20, A), q(8, null, 10, 40, B)), [7, 8], 'no times: told apart by their teams');
+  assert.deepEqual(ids(q(7, null, 30, 20, A), nov), [7], 'one time missing, same teams: a copy');
+  assert.notEqual(qualFingerprint([nov, dec]), qualFingerprint([nov]), 'a new session changes the results');
+});
+
 test('rankings rule: on change, once more after, every 10 min while hot, never before the first result', () => {
   assert.equal(rankingsDue({}, '', T10, 'hot'), false);
   assert.equal(rankingsDue({ rankings: null }, 'a', T10, 'warm'), true);

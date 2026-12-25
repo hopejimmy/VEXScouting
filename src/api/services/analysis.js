@@ -109,7 +109,7 @@ function calculateEventStats(matches, teams) {
 
     // 3. Process Matches
     matches.forEach(match => {
-        if (!match.scored && (!match.alliances || !match.alliances[0].score)) return;
+        if (!isScoredMatch(match)) return;   // `scored` can stay false, also when one side has 0
 
         // Helper to get alliance safely
         const redAlliance = match.alliances.find(a => a.color === 'red');
@@ -238,6 +238,12 @@ function scoredOnly(matches) {
     return matches.filter(m => isScoredMatch(m) && m.alliances?.length === 2);
 }
 
+// Version of the rating calculation. Ratings of finished events stored with an
+// older one are redone at the next start (backfillEventStats).
+// 2: matches with a side at 0 count in OPR/DPR/CCWM too (they were left out
+//    when RobotEvents left them `scored: false`).
+export const STATS_VERSION = 2;
+
 /**
  * Compute a VRC event's per-team OPR/DPR/CCWM and win/loss/tie from its
  * matches (all divisions) and store them in team_event_stats, with the event
@@ -298,12 +304,13 @@ export async function saveEventStats(pool, { sku, seasonId = null, start = null 
         // Record the event with its season: performance scores only count
         // the events of the season asked for.
         await client.query(`
-            INSERT INTO events (sku, seasonid, start_date, processed, last_updated)
-            VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP)
+            INSERT INTO events (sku, seasonid, start_date, processed, last_updated, stats_version)
+            VALUES ($1, $2, $3, true, CURRENT_TIMESTAMP, $4)
             ON CONFLICT (sku) DO UPDATE SET processed = true, last_updated = CURRENT_TIMESTAMP,
+                stats_version = EXCLUDED.stats_version,
                 seasonid = COALESCE(EXCLUDED.seasonid, events.seasonid),
                 start_date = COALESCE(EXCLUDED.start_date, events.start_date)
-        `, [sku, seasonId, start]);
+        `, [sku, seasonId, start, STATS_VERSION]);
 
         for (const { team, comp, basic, winRate } of rows) {
             await client.query(`
@@ -598,7 +605,8 @@ export async function backfillEventSeasons(pool, lookup, { batch = 50, logFn = c
  * `divisionMatches(eventId, divisionId)` reads the matches the sync stored
  * (reData.divisionMatches: from the cache, so no API calls for finished
  * events). Also redoes events whose stored ratings are older than their last
- * results (e.g. the hook failed at the final sync, leaving mid-event ratings).
+ * results (e.g. the hook failed at the final sync, leaving mid-event ratings)
+ * and those calculated with an older STATS_VERSION.
  * Events that went 404 are left out: their matches were never kept for good.
  * Events up to date are skipped, so it is safe on every start.
  */
@@ -608,8 +616,9 @@ export async function backfillEventStats(pool, divisionMatches, { logFn = consol
     WHERE r.program = 'VRC' AND r.results_synced_at IS NOT NULL AND r.final_at IS NOT NULL
       AND COALESCE(r.last_error, '') NOT LIKE '404:%'
       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.sku = r.body->>'sku' AND e.processed
-                        AND e.last_updated >= r.results_synced_at)
-    ORDER BY r.start_at DESC`);
+                        AND e.last_updated >= r.results_synced_at
+                        AND COALESCE(e.stats_version, 1) >= $1)
+    ORDER BY r.start_at DESC`, [STATS_VERSION]);
   const result = { events: rows.length, saved: 0, noStats: 0, failed: 0 };
   for (const { body: ev } of rows) {
     try {

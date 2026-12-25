@@ -148,6 +148,7 @@ test('Live detail links pin the division and preserve the viewed team', () => {
   const link = hubHref(42, { tab: 'live', division: 3, team: '10B', match: '2-1-18' });
   const params = parseHubParams(new URL(link, 'https://example.org').searchParams);
   assert.deepEqual(params, { tab: 'live', division: 3, team: '10B', match: '2-1-18', returnUrl: null });
+  assert.equal(parseHubParams(new URLSearchParams('tab=live&match=2-1-18-2')).match, '2-1-18-2', 'the same number in a league\'s second session');
   for (const query of ['tab=team&match=2-1-18', 'tab=live&match=Q18', 'tab=live&match=2-1-18x']) {
     assert.equal(parseHubParams(new URLSearchParams(query)).match, undefined);
   }

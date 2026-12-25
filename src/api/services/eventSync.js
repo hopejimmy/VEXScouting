@@ -39,7 +39,7 @@
 // All calls go through the shared client at background priority, so pages
 // are always served first. The backend runs one replica, so in-memory state
 // (the running flag) is enough.
-import { reData as defaultData, isScoredMatch, EVENT_SHAPE } from './reData.js';
+import { reData as defaultData, isScoredMatch, EVENT_SHAPE, RESULTS_SHAPE } from './reData.js';
 import { re as defaultClient } from './reClient.js';
 
 export const SYNC_PROGRAMS = ['VRC', 'VEXIQ'];
@@ -163,6 +163,17 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
     await pool.query('CREATE INDEX IF NOT EXISTS re_events_season ON re_events (season_id)');
     // Scored matches found at the last results sync (late results re-check)
     await pool.query('ALTER TABLE re_events ADD COLUMN IF NOT EXISTS scored_matches INTEGER');
+    // RESULTS_SHAPE the event's results were stored with. From 2026-12-16 until
+    // version 2, only the latest session of a league was kept: leagues whose
+    // final sync ran then are synced once more (live ones are within 2 h anyway).
+    await pool.query('ALTER TABLE re_events ADD COLUMN IF NOT EXISTS results_shape INTEGER');
+    const { rowCount } = await pool.query(`
+      UPDATE re_events SET final_at = NULL, retry_after = NULL
+       WHERE final_at IS NOT NULL AND results_synced_at >= '2026-12-16T00:00:00Z'
+         AND COALESCE(results_shape, 1) < 2 AND COALESCE(scored_matches, 0) > 0
+         AND (COALESCE(end_at, start_at) - start_at > $1::interval OR lower(body->>'event_type') = 'league')
+         AND COALESCE(last_error, '') NOT LIKE '404:%'`, [RULES.longEvent]);
+    if (rowCount) console.log(`[event-sync] ${rowCount} finished leagues to fetch again (all sessions)`);
     await pool.query(`CREATE TABLE IF NOT EXISTS re_event_teams (
       event_id INTEGER NOT NULL,
       team_id INTEGER NOT NULL,
@@ -302,8 +313,8 @@ export function createEventSync({ pool, client = defaultClient, data = defaultDa
           if (recent && summary) summary.liveReused++;
           matches = matches.concat(recent ?? (await data.refreshDivisionResults(ev, d.id)).matches);
         }
-        await pool.query('UPDATE re_events SET results_synced_at = now(), scored_matches = $2 WHERE id = $1',
-          [ev.id, countScored(matches)]);
+        await pool.query('UPDATE re_events SET results_synced_at = now(), scored_matches = $2, results_shape = $3 WHERE id = $1',
+          [ev.id, countScored(matches), RESULTS_SHAPE]);
         if (onResults) {
           try {
             await onResults(ev, row.program, matches);
